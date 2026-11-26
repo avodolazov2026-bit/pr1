@@ -7,6 +7,7 @@ import 'package:geo_groups/geo_group.dart';
 import 'package:geo_groups/group_invitation.dart';
 import 'package:geo_groups/invite_source_sheet.dart';
 import 'package:geo_groups/qr_invite_screen.dart';
+import 'package:geo_groups/theme/app_theme.dart';
 
 void main() {
   setUp(() {
@@ -220,7 +221,8 @@ void main() {
     });
     await tester.tap(find.text('Скопировать код приглашения'));
     await tester.pump();
-    expect(copied, payload);
+    expect(copied, group.inviteMessage(payload));
+    expect(copied, contains(payload));
     expect(find.text('Код приглашения скопирован'), findsOneWidget);
 
     await tester.tap(find.text('Готово'));
@@ -380,8 +382,7 @@ void main() {
     expect(shared.single.subject, 'Приглашение в Qunora');
     expect(
       shared.single.text,
-      'Присоединяйтесь к группе «Прогулка» в Qunora:\n'
-      '${buildGroupInviteLink(active)}',
+      active.inviteMessage(buildGroupInviteLink(active)),
     );
     expect(find.text('Пригласить участников'), findsNothing);
     expect(GroupsStore.instance.invitations, hasLength(invitesBefore));
@@ -440,6 +441,122 @@ void main() {
     expect(shares, 0);
     expect(find.text('Ссылка-приглашение'), findsNothing);
   });
+
+  testWidgets('invite panel shows the period and highlights the link', (
+    tester,
+  ) async {
+    final startsAt = DateTime(2026, 11, 25, 18, 30);
+    final endsAt = DateTime(2026, 11, 26, 20, 0);
+    final group = organizerGroup(
+      id: 'invite-period',
+      name: '11',
+      startsAt: startsAt,
+      endsAt: endsAt,
+      token: 'ab' * 32,
+    );
+    GroupsStore.instance.addGroup(group);
+
+    for (final theme in [AppTheme.light(), AppTheme.dark()]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Theme(
+            data: theme,
+            child: QrInviteScreen(group: group),
+          ),
+        ),
+      );
+
+      final startLine =
+          'Начало: ${formatGroupSchedulePoint(startsAt)}';
+      final endLine = 'Окончание: ${formatGroupSchedulePoint(endsAt)}';
+      await tester.scrollUntilVisible(find.textContaining(startLine), 200);
+      expect(find.textContaining(startLine), findsOneWidget);
+      expect(find.textContaining(endLine), findsOneWidget);
+      final rich = _inviteRichText(tester);
+      expect(rich.softWrap, isTrue);
+      final link = _inviteLinkSpan(rich.textSpan!);
+      expect(link.text, startsWith('https://qunora.pro/invite/'));
+      expect(link.style?.color, theme.colorScheme.primary);
+      expect(link.style?.decoration, TextDecoration.underline);
+      expect(link.style?.overflow, isNot(TextOverflow.ellipsis));
+    }
+
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          final arguments = call.arguments as Map<Object?, Object?>;
+          copied = arguments['text'] as String?;
+        }
+        return null;
+      },
+    );
+    addTearDown(() {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      );
+    });
+    await tester.tap(find.text('Скопировать код приглашения'));
+    await tester.pump();
+    final link = buildGroupInviteLink(group);
+    expect(copied, contains(link));
+    expect(copied, group.inviteMessage(link));
+
+    final open = organizerGroup(
+      id: 'invite-open',
+      name: 'Без конца',
+      startsAt: startsAt,
+      endsAt: null,
+      token: 'cd' * 32,
+    );
+    GroupsStore.instance.addGroup(open);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: QrInviteScreen(group: open),
+      ),
+    );
+    await tester.scrollUntilVisible(
+      find.textContaining('Окончание: $groupScheduleOpenEnded'),
+      200,
+    );
+    expect(
+      find.textContaining('Окончание: $groupScheduleOpenEnded'),
+      findsOneWidget,
+    );
+  });
+}
+
+Text _inviteRichText(WidgetTester tester) {
+  return tester.widget<Text>(
+    find.byWidgetPredicate((widget) {
+      return widget is Text &&
+          (widget.textSpan?.toPlainText().contains(
+                'https://qunora.pro/invite/',
+              ) ??
+              false);
+    }),
+  );
+}
+
+TextSpan _inviteLinkSpan(InlineSpan span) {
+  if (span is TextSpan &&
+      span.text != null &&
+      span.text!.startsWith('https://qunora.pro/invite/')) {
+    return span;
+  }
+  if (span is TextSpan) {
+    for (final child in span.children ?? const <InlineSpan>[]) {
+      final found = _inviteLinkSpan(child);
+      if (found.text != null) {
+        return found;
+      }
+    }
+  }
+  return const TextSpan();
 }
 
 Future<void> _openInviteSheet(

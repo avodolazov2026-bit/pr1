@@ -332,6 +332,18 @@ class GeoGroup {
   }
 
   String get activeUntilLabel => scheduleSummary;
+
+  /// Текст приглашения для экрана, буфера и системного Share.
+  String inviteMessage(String link) {
+    final endsAt = this.endsAt;
+    final ending = endsAt == null
+        ? groupScheduleOpenEnded
+        : formatGroupSchedulePoint(endsAt);
+    return 'Присоединяйтесь к группе «$name» в Qunora:\n'
+        'Начало: ${formatGroupSchedulePoint(startsAt)}\n'
+        'Окончание: $ending\n'
+        '$link';
+  }
 }
 
 /// Ближайший будущий старт или конец среди [groups]. null, если переходов нет.

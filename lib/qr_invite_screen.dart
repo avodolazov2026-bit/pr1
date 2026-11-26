@@ -4,6 +4,35 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import 'package:geo_groups/geo_group.dart';
 
+class _InviteMessageText extends StatelessWidget {
+  const _InviteMessageText({required this.group, required this.link});
+
+  final GeoGroup group;
+  final String link;
+
+  @override
+  Widget build(BuildContext context) {
+    final message = group.inviteMessage(link);
+    final linkStart = message.lastIndexOf(link);
+    return Text.rich(
+      TextSpan(
+        style: Theme.of(context).textTheme.bodyLarge,
+        children: [
+          TextSpan(text: message.substring(0, linkStart)),
+          TextSpan(
+            text: link,
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.primary,
+              decoration: TextDecoration.underline,
+            ),
+          ),
+        ],
+      ),
+      softWrap: true,
+    );
+  }
+}
+
 class QrInviteScreen extends StatelessWidget {
   const QrInviteScreen({super.key, required this.group, this.inviteLink});
 
@@ -26,7 +55,9 @@ class QrInviteScreen extends StatelessWidget {
   Future<void> _copyPayload(BuildContext context) async {
     final payload = _link;
     try {
-      await Clipboard.setData(ClipboardData(text: payload));
+      await Clipboard.setData(
+        ClipboardData(text: group.inviteMessage(payload)),
+      );
     } catch (_) {
       return;
     }
@@ -90,6 +121,8 @@ class QrInviteScreen extends StatelessWidget {
               style: textTheme.bodyLarge,
               textAlign: TextAlign.center,
             ),
+            const SizedBox(height: 16),
+            _InviteMessageText(group: group, link: _link),
             const SizedBox(height: 16),
             Text(
               'Покажите этот код человеку, которого хотите пригласить в группу.',

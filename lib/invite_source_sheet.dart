@@ -108,7 +108,7 @@ Future<void> showGroupInviteOptions({
       }
       final share = shareInvite ?? shareGroupInvite;
       await share(
-        text: _inviteShareText(group, link),
+        text: group.inviteMessage(link),
         subject: 'Приглашение в Qunora',
       );
       return;
@@ -146,10 +146,6 @@ Future<String?> _inviteLink(
     }
     return null;
   }
-}
-
-String _inviteShareText(GeoGroup group, String link) {
-  return 'Присоединяйтесь к группе «${group.name}» в Qunora:\n$link';
 }
 
 Future<void> _showNotice(
