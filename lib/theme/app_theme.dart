@@ -13,9 +13,9 @@ class AppColors {
   static const onSecondaryContainer = Color(0xFF242E00);
   static const tertiary = Color(0xFF7C5CFF);
   static const onTertiary = Color(0xFFFFFFFF);
-  static const surface = Color(0xFFFAFAFD);
+  static const surface = Color(0xFFF3F4FA);
   static const surfaceContainer = Color(0xFFFFFFFF);
-  static const surfaceContainerHigh = Color(0xFFF2F3FA);
+  static const surfaceContainerHigh = Color(0xFFE9EBF4);
   static const onSurface = Color(0xFF191B22);
   static const onSurfaceVariant = Color(0xFF5F6472);
   static const outline = Color(0xFFE2E5EE);
@@ -24,7 +24,7 @@ class AppColors {
   static const onError = Color(0xFFFFFFFF);
   static const errorContainer = Color(0xFFFDECEA);
   static const onErrorContainer = Color(0xFF8C1D18);
-  static const surfaceSubtle = Color(0xFFF2F3FA);
+  static const surfaceSubtle = Color(0xFFEDEFF7);
 
   // Тёмная тема.
   static const primaryDark = Color(0xFF8FA6FF);
@@ -35,7 +35,7 @@ class AppColors {
   static const onSecondaryDark = Color(0xFF1A2400);
   static const secondaryContainerDark = Color(0xFF3A4A00);
   static const onSecondaryContainerDark = Color(0xFFEFFAC2);
-  static const surfaceDark = Color(0xFF0F1117);
+  static const surfaceDark = Color(0xFF0B0D13);
   static const surfaceContainerDark = Color(0xFF181B22);
   static const surfaceContainerHighDark = Color(0xFF22262F);
   static const onSurfaceDark = Color(0xFFEEF0F5);
@@ -46,7 +46,7 @@ class AppColors {
   static const onErrorDark = Color(0xFF3A0A07);
   static const errorContainerDark = Color(0xFF5A1A16);
   static const onErrorContainerDark = Color(0xFFFFDAD6);
-  static const surfaceSubtleDark = Color(0xFF16181F);
+  static const surfaceSubtleDark = Color(0xFF141720);
 }
 
 class AppRadii {
@@ -171,9 +171,11 @@ class AppTheme {
       ),
       textTheme: _textTheme(base.textTheme, scheme),
       cardTheme: CardThemeData(
-        color: scheme.surface,
+        color: scheme.brightness == Brightness.light
+            ? AppColors.surfaceContainer
+            : AppColors.surfaceContainerDark,
         surfaceTintColor: Colors.transparent,
-        elevation: 0,
+        elevation: 1,
         shadowColor: shadows.first.color,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(

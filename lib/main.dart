@@ -21,7 +21,9 @@ import 'package:geo_groups/profile_screen.dart';
 import 'package:geo_groups/service_availability.dart';
 import 'package:geo_groups/service_unavailable_screen.dart';
 import 'package:geo_groups/supabase_bootstrap.dart';
+import 'package:geo_groups/theme/app_sizes.dart';
 import 'package:geo_groups/theme/app_theme.dart';
+import 'package:geo_groups/widgets/qunora_logo.dart';
 
 final appNavigatorKey = GlobalKey<NavigatorState>();
 
@@ -352,8 +354,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Qunora'),
-        leading: const Icon(Icons.groups),
+        centerTitle: true,
+        title: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            QunoraLogo(
+              variant: QunoraLogoVariant.mark,
+              size: AppSizes.qunoraLogoAppBar,
+            ),
+            SizedBox(width: 8),
+            Text('Qunora'),
+          ],
+        ),
         actions: [
           IconButton(
             tooltip: 'Мой профиль',
@@ -375,55 +387,74 @@ class _HomeScreenState extends State<HomeScreen> {
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Icon(
-                Icons.groups,
-                size: 72,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-              const SizedBox(height: 24),
-              Text(
-                'Делитесь геолокацией только с теми, кому доверяете',
-                style: textTheme.headlineSmall,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                'Создавайте временные группы для встреч, поездок и событий '
-                'и делитесь местоположением только с их участниками.',
-                style: textTheme.bodyLarge,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 32),
-              FilledButton(
-                onPressed: () => _openScreen(const CreatedGroupsScreen()),
-                child: const Text('Создать группу'),
-              ),
-              const SizedBox(height: 8),
-              TextButton(
-                onPressed: () => _openScreen(
-                  InvitationsScreen(
-                    invitations: widget.invitations,
-                    onInvitationsChanged: _refreshUnseen,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final logoSide = constraints.maxWidth < AppSizes.qunoraLogoHero
+                  ? constraints.maxWidth
+                  : AppSizes.qunoraLogoHero;
+              return SingleChildScrollView(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: constraints.maxWidth,
+                          ),
+                          child: QunoraLogo(
+                            variant: QunoraLogoVariant.lockup,
+                            size: logoSide,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      Text(
+                        'Делитесь геолокацией только с теми, кому доверяете',
+                        style: textTheme.headlineSmall,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'Создавайте временные группы для встреч, поездок и событий '
+                        'и делитесь местоположением только с их участниками.',
+                        style: textTheme.bodyLarge,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 32),
+                      FilledButton(
+                        onPressed: () =>
+                            _openScreen(const CreatedGroupsScreen()),
+                        child: const Text('Создать группу'),
+                      ),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: () => _openScreen(
+                          InvitationsScreen(
+                            invitations: widget.invitations,
+                            onInvitationsChanged: _refreshUnseen,
+                          ),
+                        ),
+                        child: _JoinInvitationLabel(
+                          count:
+                              _serverUnseen ??
+                              GroupsStore.instance.pendingInvitationCountFor(
+                                currentDemoUserId,
+                              ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: () => _openScreen(const MyGroupsScreen()),
+                        child: const Text('Мои группы'),
+                      ),
+                    ],
                   ),
                 ),
-                child: _JoinInvitationLabel(
-                  count:
-                      _serverUnseen ??
-                      GroupsStore.instance.pendingInvitationCountFor(
-                        currentDemoUserId,
-                      ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextButton(
-                onPressed: () => _openScreen(const MyGroupsScreen()),
-                child: const Text('Мои группы'),
-              ),
-            ],
+              );
+            },
           ),
         ),
       ),
