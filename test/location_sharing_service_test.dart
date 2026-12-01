@@ -194,6 +194,27 @@ void main() {
     );
   });
 
+  test('смена пользователя не наследует фильтр предыдущего', () async {
+    final repository = _JournalRepository();
+    final service = LocationSharingService(repository: repository);
+    final group = _group(id: 'group-a', at: capturedAt);
+    final other = _group(id: 'group-a', at: capturedAt, memberId: 'user-2');
+
+    await service.shareLocation(
+      userId: userId,
+      groups: [group],
+      sample: _sample(origin, capturedAt),
+    );
+    await service.shareLocation(
+      userId: 'user-2',
+      groups: [other],
+      sample: _sample(origin, capturedAt.add(const Duration(seconds: 20))),
+    );
+
+    expect(repository.upserts, hasLength(2));
+    expect(repository.upserts.last.userId, 'user-2');
+  });
+
   test('завершённая группа не даёт границу расписания', () {
     final at = DateTime.utc(2026, 11, 21, 9);
     final finished = _activeGroup(id: 'finished', at: at)

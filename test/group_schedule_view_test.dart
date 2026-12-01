@@ -8,6 +8,10 @@ import 'package:geo_groups/group_status_style.dart';
 import 'package:geo_groups/theme/app_theme.dart';
 
 void main() {
+  setUp(() {
+    readSessionUserId = () => 'fixture-user';
+  });
+
   testWidgets('a group card shows the start, the end and the status', (
     tester,
   ) async {
@@ -187,10 +191,10 @@ GeoGroup _group({
     createdAt: startsAt,
     startsAt: startsAt,
     endsAt: endsAt,
-    createdByUserId: currentDemoUserId,
+    createdByUserId: sessionUserId!,
     members: [
       GroupMember(
-        id: currentDemoUserId,
+        id: sessionUserId!,
         name: 'Вы',
         role: role,
         status: MembershipStatus.active,

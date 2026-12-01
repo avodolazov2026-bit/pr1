@@ -18,7 +18,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
   });
 
   GeoGroup addGroup({
@@ -81,7 +81,7 @@ void main() {
       );
       const userId = 'join-user';
       final invitation = invite(group, userId);
-      currentDemoUserId = userId;
+      readSessionUserId = () => userId;
 
       final result = GroupsStore.instance.acceptInvitation(
         invitation,
@@ -480,7 +480,7 @@ void main() {
     group.members.add(
       GroupMember(id: 'legacy-user', name: 'Старый', avatarId: ''),
     );
-    currentDemoUserId = 'organizer-${group.id}';
+    readSessionUserId = () => 'organizer-${group.id}';
 
     await tester.pumpWidget(MaterialApp(home: GroupScreen(group: group)));
 

@@ -14,6 +14,10 @@ import 'package:geo_groups/location_repository.dart';
 import 'fake_location_device.dart';
 
 void main() {
+  setUp(() {
+    readSessionUserId = () => 'fixture-user';
+  });
+
   GeoGroup group({
     required String id,
     required String name,
@@ -550,7 +554,7 @@ void main() {
             id: 'map-same-self',
             now: now,
             members: [
-              GroupMember(id: currentDemoUserId, name: 'Вы'),
+              GroupMember(id: sessionUserId!, name: 'Вы'),
               GroupMember(
                 id: 'maria',
                 name: 'Мария',
@@ -620,10 +624,10 @@ void main() {
             createdAt: now.subtract(const Duration(days: 1)),
             startsAt: now.subtract(const Duration(hours: 1)),
             endsAt: now.add(const Duration(hours: 2)),
-            members: [GroupMember(id: currentDemoUserId, name: 'Вы')],
+            members: [GroupMember(id: sessionUserId!, name: 'Вы')],
             memberLocations: [
               GroupMemberLocation(
-                memberId: currentDemoUserId,
+                memberId: sessionUserId!,
                 coordinate: GeoCoordinate(
                   latitude: 55.7539,
                   longitude: 37.6208,
@@ -661,7 +665,7 @@ void main() {
             id: 'map-device',
             now: now,
             members: [
-              GroupMember(id: currentDemoUserId, name: 'Вы'),
+              GroupMember(id: sessionUserId!, name: 'Вы'),
               GroupMember(id: 'maria', name: 'Мария'),
             ],
             locations: [
@@ -716,7 +720,7 @@ void main() {
               id: 'map-device-fail-$index',
               now: now,
               members: [
-                GroupMember(id: currentDemoUserId, name: 'Вы'),
+                GroupMember(id: sessionUserId!, name: 'Вы'),
                 GroupMember(id: 'maria', name: 'Мария'),
               ],
               locations: [
@@ -756,7 +760,7 @@ void main() {
     final group = _locatedGroup(
       id: 'map-ask-once',
       now: now,
-      members: [GroupMember(id: currentDemoUserId, name: 'Вы')],
+      members: [GroupMember(id: sessionUserId!, name: 'Вы')],
     );
 
     await tester.pumpWidget(
@@ -782,7 +786,7 @@ void main() {
           group: _locatedGroup(
             id: group.id,
             now: now,
-            members: [GroupMember(id: currentDemoUserId, name: 'Вы')],
+            members: [GroupMember(id: sessionUserId!, name: 'Вы')],
           ),
         ),
       ),
@@ -808,7 +812,7 @@ void main() {
           group: _locatedGroup(
             id: 'map-already-granted',
             now: now,
-            members: [GroupMember(id: currentDemoUserId, name: 'Вы')],
+            members: [GroupMember(id: sessionUserId!, name: 'Вы')],
           ),
         ),
       ),
@@ -836,7 +840,7 @@ void main() {
           group: _locatedGroup(
             id: 'map-device-empty',
             now: now,
-            members: [GroupMember(id: currentDemoUserId, name: 'Вы')],
+            members: [GroupMember(id: sessionUserId!, name: 'Вы')],
           ),
         ),
       ),
@@ -859,12 +863,12 @@ void main() {
       id: 'map-device-replace',
       now: now,
       members: [
-        GroupMember(id: currentDemoUserId, name: 'Вы'),
+        GroupMember(id: sessionUserId!, name: 'Вы'),
         GroupMember(id: 'maria', name: 'Мария'),
       ],
       locations: [
         GroupMemberLocation(
-          memberId: currentDemoUserId,
+          memberId: sessionUserId!,
           coordinate: stored,
           updatedAt: now.subtract(const Duration(minutes: 30)),
         ),
@@ -898,7 +902,7 @@ void main() {
       const LatLng(59.93, 30.31),
     );
     expect(_semantics('Позиция участника: Мария'), findsOneWidget);
-    expect(group.memberLocation(currentDemoUserId)!.coordinate, stored);
+    expect(group.memberLocation(sessionUserId!)!.coordinate, stored);
   });
 
   testWidgets('own position does not clear another member card', (
@@ -918,7 +922,7 @@ void main() {
             id: 'map-device-selection',
             now: now,
             members: [
-              GroupMember(id: currentDemoUserId, name: 'Вы'),
+              GroupMember(id: sessionUserId!, name: 'Вы'),
               GroupMember(id: 'maria', name: 'Мария'),
             ],
             locations: [
@@ -984,7 +988,7 @@ void main() {
           group: _locatedGroup(
             id: 'map-device-empty-camera',
             now: now,
-            members: [GroupMember(id: currentDemoUserId, name: 'Вы')],
+            members: [GroupMember(id: sessionUserId!, name: 'Вы')],
           ),
         ),
       ),
@@ -1018,7 +1022,7 @@ void main() {
             id: 'map-device-keep-camera',
             now: now,
             members: [
-              GroupMember(id: currentDemoUserId, name: 'Вы'),
+              GroupMember(id: sessionUserId!, name: 'Вы'),
               GroupMember(id: 'maria', name: 'Мария'),
             ],
             locations: [
@@ -1699,7 +1703,7 @@ GeoGroup _currentUserOrganizer(DateTime now) {
     endsAt: now.add(const Duration(hours: 2)),
     members: [
       GroupMember(
-        id: currentDemoUserId,
+        id: sessionUserId!,
         name: 'Вы',
         role: MemberRole.organizer,
       ),
@@ -1707,7 +1711,7 @@ GeoGroup _currentUserOrganizer(DateTime now) {
     ],
     memberLocations: [
       GroupMemberLocation(
-        memberId: currentDemoUserId,
+        memberId: sessionUserId!,
         coordinate: GeoCoordinate(latitude: 55.7539, longitude: 37.6208),
         updatedAt: now.subtract(const Duration(minutes: 2)),
       ),

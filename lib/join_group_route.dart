@@ -13,13 +13,16 @@ Future<bool> openJoinGroupConfirmation({
   required Future<InvitationAcceptResult> Function(String name, String avatarId)
   onJoin,
 }) async {
-  final user = currentDemoUser;
+  final userId = sessionUserId;
+  if (userId == null) {
+    return false;
+  }
   final joined = await Navigator.of(context).push<bool>(
     MaterialPageRoute<bool>(
       builder: (context) => JoinGroupConfirmationScreen(
         group: group,
-        userId: user.id,
-        fallbackName: user.name,
+        userId: userId,
+        fallbackName: groupActorName,
         onJoin: onJoin,
       ),
     ),

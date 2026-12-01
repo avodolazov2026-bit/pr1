@@ -68,4 +68,4 @@ class LocationSharingCoordinator {
 
 List<GeoGroup> _groupsFromStore() => GroupsStore.instance.groups;
 
-String _userIdFromApp() => currentDemoUserId;
+String _userIdFromApp() => groupActorUserId;

@@ -72,7 +72,7 @@ class SupabaseAuthRepository implements AuthRepository {
   AuthAccount get current {
     final auth = _authOrNull();
     if (auth == null) {
-      return const AuthAccount.local();
+      return const AuthAccount.anonymous();
     }
     return accountFromSupabaseUser(
       auth.currentUser,
@@ -82,10 +82,11 @@ class SupabaseAuthRepository implements AuthRepository {
 
   @override
   Future<void> sendPhoneOtp(String phoneE164) async {
-    final auth = _requiredAuth();
+    final auth = await _requiredAuth();
     try {
       await auth.signInWithOtp(phone: phoneE164, channel: OtpChannel.sms);
     } on AuthException catch (error) {
+      _logAuthException(error);
       throw AuthRequestException(_message(error.message));
     }
   }
@@ -95,7 +96,7 @@ class SupabaseAuthRepository implements AuthRepository {
     required String phoneE164,
     required String code,
   }) async {
-    final auth = _requiredAuth();
+    final auth = await _requiredAuth();
     try {
       final response = await auth.verifyOTP(
         phone: phoneE164,
@@ -111,16 +112,18 @@ class SupabaseAuthRepository implements AuthRepository {
     } on AuthRequestException {
       rethrow;
     } on AuthException catch (error) {
+      _logAuthException(error);
       throw AuthRequestException(_message(error.message));
     }
   }
 
   @override
   Future<AuthSignOutResult> signOut() async {
-    final auth = _requiredAuth();
+    final auth = await _requiredAuth();
     try {
       await auth.signOut();
     } on AuthException catch (error) {
+      _logAuthException(error);
       throw AuthRequestException(_message(error.message));
     }
     // verifyOTP открывает сессию телефонного пользователя и не переносит
@@ -152,14 +155,30 @@ class SupabaseAuthRepository implements AuthRepository {
     }
   }
 
-  GoTrueClient _requiredAuth() {
+  Future<GoTrueClient> _requiredAuth() async {
+    final existing = _authOrNull();
+    if (existing != null) {
+      return existing;
+    }
+    final startup = await bootstrapSupabase();
+    if (startup == SupabaseStartup.local) {
+      throw const AuthRequestException('Не заданы параметры подключения.');
+    }
     final auth = _authOrNull();
     if (auth == null) {
       throw const AuthRequestException(
-        'Вход по телефону сейчас недоступен. Попробуйте ещё раз.',
+        'Сервис входа не готов. Попробуйте ещё раз.',
       );
     }
     return auth;
+  }
+}
+
+void _logAuthException(AuthException error) {
+  if (kDebugMode) {
+    debugPrint(
+      'Auth request failed: status=${error.statusCode} message=${error.message}',
+    );
   }
 }
 

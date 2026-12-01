@@ -7,6 +7,10 @@ import 'package:geo_groups/group_screen.dart';
 import 'package:geo_groups/member_distance.dart';
 
 void main() {
+  setUp(() {
+    readSessionUserId = () => 'fixture-user';
+  });
+
   testWidgets('an active member shows distance and update time', (
     tester,
   ) async {
@@ -14,7 +18,7 @@ void main() {
     final group = _activeGroup(
       now: now,
       locations: [
-        _location(currentDemoUserId, 55.75, 37.62, now),
+        _location(sessionUserId!, 55.75, 37.62, now),
         _location(
           'maria',
           55.753,
@@ -71,7 +75,7 @@ void main() {
     final group = _activeGroup(
       now: now,
       locations: [
-        _location(currentDemoUserId, 55.75, 37.62, now),
+        _location(sessionUserId!, 55.75, 37.62, now),
         _location('maria', 55.76, 37.63, now.subtract(const Duration(days: 3))),
       ],
     );
@@ -95,7 +99,7 @@ void main() {
       startsAt: now.add(const Duration(hours: 2)),
       endsAt: now.add(const Duration(hours: 4)),
       locations: [
-        _location(currentDemoUserId, 55.75, 37.62, now),
+        _location(sessionUserId!, 55.75, 37.62, now),
         _location('maria', 55.76, 37.62, now),
       ],
     );
@@ -125,7 +129,7 @@ GeoGroup _activeGroup({
     startsAt: startsAt ?? now.subtract(const Duration(hours: 1)),
     endsAt: endsAt ?? now.add(const Duration(hours: 2)),
     members: [
-      GroupMember(id: currentDemoUserId, name: 'Вы'),
+      GroupMember(id: sessionUserId!, name: 'Вы'),
       GroupMember(id: 'maria', name: 'Мария', distanceMeters: 120),
     ],
     memberLocations: locations,

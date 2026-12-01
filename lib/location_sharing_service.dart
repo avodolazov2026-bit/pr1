@@ -24,6 +24,7 @@ class LocationSharingService {
 
   final LocationRepository repository;
   final Map<String, LocationUploadFilter> _filters = {};
+  String? _userId;
 
   /// Пишет [sample] в каждую допустимую группу из снимка [groups].
   ///
@@ -33,6 +34,10 @@ class LocationSharingService {
     required List<GeoGroup> groups,
     required LocationSample sample,
   }) async {
+    if (_userId != userId) {
+      _filters.clear();
+      _userId = userId;
+    }
     final targets = [
       for (final group in groups)
         if (isSharingTarget(group, userId, sample.capturedAt)) group,

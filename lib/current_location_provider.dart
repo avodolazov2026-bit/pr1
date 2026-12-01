@@ -1,10 +1,17 @@
+import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 
 import 'package:geo_groups/geo_coordinate.dart';
 
 /// Итог проверки доступа. Не зависит от типов geolocator.
 enum LocationAccess {
+  /// Разрешение включает обновления вне экрана: Android «всегда» или аналог.
   granted,
+
+  /// Разрешение только пока приложение на экране.
+  ///
+  /// Поток можно держать и после сворачивания, но система этого не гарантирует.
+  whileInUse,
   denied,
   deniedForever,
   serviceDisabled,
@@ -78,7 +85,7 @@ class DeviceLocationProvider implements CurrentLocationProvider {
       if (!await _device.isLocationServiceEnabled()) {
         return null;
       }
-      if (await _device.checkPermission() != LocationAccess.granted) {
+      if (!_usableAccess(await _device.checkPermission())) {
         return null;
       }
       return await _device.getCurrentPosition();
@@ -116,10 +123,7 @@ class GeolocatorLocationDevice implements LocationDevice {
   @override
   Stream<LocationFix> watchPositions() {
     return Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 0,
-      ),
+      locationSettings: _positionStreamSettings(),
     ).map(
       (position) => LocationFix(
         latitude: position.latitude,
@@ -133,10 +137,57 @@ class GeolocatorLocationDevice implements LocationDevice {
 
 LocationAccess _accessFrom(LocationPermission permission) {
   return switch (permission) {
-    LocationPermission.always ||
-    LocationPermission.whileInUse => LocationAccess.granted,
+    LocationPermission.always => LocationAccess.granted,
+    LocationPermission.whileInUse => LocationAccess.whileInUse,
     LocationPermission.denied => LocationAccess.denied,
     LocationPermission.deniedForever => LocationAccess.deniedForever,
     LocationPermission.unableToDetermine => LocationAccess.unavailable,
   };
+}
+
+bool _usableAccess(LocationAccess access) {
+  return access == LocationAccess.granted ||
+      access == LocationAccess.whileInUse;
+}
+
+/// Настройки потока для уже подключённого geolocator.
+///
+/// Android показывает постоянное уведомление и поднимает приоритет процесса,
+/// пока приложение свёрнуто. iOS просит фоновые обновления; для них нужно
+/// разрешение «всегда» и режим location. Закрытое приложение не поднимается.
+LocationSettings _positionStreamSettings() {
+  if (kIsWeb) {
+    return const LocationSettings(
+      accuracy: LocationAccuracy.high,
+      distanceFilter: 0,
+    );
+  }
+  switch (defaultTargetPlatform) {
+    case TargetPlatform.android:
+      return AndroidSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 0,
+        foregroundNotificationConfig: const ForegroundNotificationConfig(
+          notificationTitle: 'Qunora передаёт позицию',
+          notificationText:
+              'Позиция обновляется для активных групп, пока приложение свёрнуто.',
+          notificationChannelName: 'Передача позиции',
+          enableWakeLock: true,
+          setOngoing: true,
+        ),
+      );
+    case TargetPlatform.iOS:
+      return AppleSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 0,
+        pauseLocationUpdatesAutomatically: false,
+        allowBackgroundLocationUpdates: true,
+        showBackgroundLocationIndicator: true,
+      );
+    default:
+      return const LocationSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 0,
+      );
+  }
 }

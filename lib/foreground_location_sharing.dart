@@ -17,9 +17,12 @@ void notifySharingTargetsChanged() {
 
 ForegroundLocationSharing? _startedSharing;
 
-/// Держит GPS-поток только пока приложение на экране и есть куда передавать точку.
+/// Держит GPS-поток, пока есть активная группа и процесс приложения жив.
 ///
-/// Свёрнутое и заблокированное приложение поток останавливает. Фоновый режим не включает.
+/// Свёрнутое приложение поток не останавливает. Закрытие и снятие движка
+/// останавливают. Разрешение запрашивается только на экране.
+/// Непрерывность зависит от уведомления Android, разрешения «всегда» на iOS
+/// и ограничений системы.
 class ForegroundLocationSharing extends WidgetsBindingObserver {
   ForegroundLocationSharing({
     required this.coordinator,
@@ -38,13 +41,18 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
   var _generation = 0;
   var _listenId = 0;
   var _resumed = false;
+  var _inBackground = false;
   var _observing = false;
   var _disposed = false;
   var _sharing = false;
   var _opening = false;
+  var _retryAfterOpen = false;
+  var _sendsHeld = false;
+  var _confirmTicket = 0;
   var _requestedThisResume = false;
+  var _askedForBackground = false;
 
-  /// Подписывается на жизненный цикл. Поток открывается только после resumed.
+  /// Подписывается на жизненный цикл. Новый поток открывается только на экране.
   void start() {
     if (_observing || _disposed) {
       return;
@@ -64,16 +72,32 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
     if (_disposed) {
       return;
     }
+    _confirmTicket++;
     if (state == AppLifecycleState.resumed) {
       _resumed = true;
+      _inBackground = false;
+      if (_opening) {
+        _retryAfterOpen = true;
+        return;
+      }
       _evaluation = _evaluate();
       return;
     }
+    if (state == AppLifecycleState.detached) {
+      _resumed = false;
+      _inBackground = false;
+      _generation++;
+      _stopStream();
+      _boundaryTimer?.cancel();
+      return;
+    }
     _resumed = false;
-    _requestedThisResume = false;
-    _generation++;
-    _stopStream();
-    _boundaryTimer?.cancel();
+    _inBackground = true;
+    if (_opening) {
+      _retryAfterOpen = true;
+      return;
+    }
+    _evaluation = _evaluate();
   }
 
   /// Завершает текущую проверку разрешений. Нужно тестам после смены состояния.
@@ -85,11 +109,18 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
   /// В том же [AppLifecycleState.resumed] разрешение по-прежнему спрашивает
   /// не больше одного раза. Границу расписания заново ставит [_evaluate].
   void onSharingTargetsChanged() {
-    if (_disposed || !_observing || !_resumed) {
+    if (_disposed || !_observing || !_alive) {
+      return;
+    }
+    if (!coordinator.hasSharingTarget(_now())) {
+      _stopBecauseNoTargets();
       return;
     }
     if (_opening) {
       _generation++;
+      _confirmTicket++;
+      _retryAfterOpen = true;
+      _scheduleBoundary();
       return;
     }
     _evaluation = _evaluate();
@@ -99,6 +130,7 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
     _disposed = true;
     _resumed = false;
     _generation++;
+    _confirmTicket++;
     _stopStream();
     _boundaryTimer?.cancel();
     if (identical(_startedSharing, this)) {
@@ -111,7 +143,7 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
   }
 
   Future<void> _evaluate() async {
-    if (_disposed || !_resumed || _opening) {
+    if (_disposed || !_alive || _opening) {
       return;
     }
     final generation = _generation;
@@ -120,39 +152,78 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
       _scheduleBoundary();
       return;
     }
+    // Уже открытый поток сворачивание само по себе не закрывает и вторую
+    // подписку не создаёт. Пока возврат не подтверждён, отправки ждут.
+    // Повторное сворачивание не оставляет этот запрет до следующего открытия:
+    // устаревшая проверка сменяется одной новой, без запроса разрешения.
     if (_positions != null) {
+      if (!_resumed && !_sendsHeld) {
+        _scheduleBoundary();
+        return;
+      }
+      _opening = true;
+      _sendsHeld = true;
+      final ticket = ++_confirmTicket;
+      try {
+        await _confirmOpenStream(generation, ticket);
+      } catch (_) {
+        _failOpenStream(generation, ticket, null);
+      } finally {
+        _finishOpening(generation);
+      }
+      return;
+    }
+    if (!_canStart(generation)) {
       _scheduleBoundary();
       return;
     }
     _opening = true;
     try {
-      final enabled = await _device.isLocationServiceEnabled();
-      if (!_canStart(generation) || !enabled) {
-        _stopStream();
-        _scheduleBoundary();
+      final enabled = await _serviceEnabled();
+      if (!_canStart(generation) || enabled != true) {
         return;
       }
-      var access = await _device.checkPermission();
-      if (!_canStart(generation)) {
+      var access = await _readAccess();
+      if (!_canStart(generation) || access == null) {
         return;
       }
       if (access == LocationAccess.denied) {
         if (_requestedThisResume) {
-          _stopStream();
-          _scheduleBoundary();
           return;
         }
         _requestedThisResume = true;
-        access = await _device.requestPermission();
+        try {
+          await _device.requestPermission();
+        } catch (_) {
+          // Ответ запроса не используется: ниже читается фактический статус.
+        }
         if (!_canStart(generation)) {
           return;
         }
+        access = await _readAccess();
+        if (!_canStart(generation) || access == null) {
+          return;
+        }
       }
-      if (access != LocationAccess.granted || !_canStart(generation)) {
-        _stopStream();
-        _scheduleBoundary();
+      if (access == LocationAccess.whileInUse &&
+          !_askedForBackground &&
+          _canStart(generation)) {
+        _askedForBackground = true;
+        _requestedThisResume = true;
+        try {
+          await _device.requestPermission();
+        } catch (_) {
+          // Ошибка запроса не сохраняет и не отменяет прежний доступ.
+        }
+        if (!_canStart(generation)) {
+          return;
+        }
+        access = await _readAccess();
+      }
+      if (!_canStart(generation) || access == null || !_canUse(access)) {
         return;
       }
+      _sendsHeld = false;
       final listenId = _listenId;
       _positions = _device.watchPositions().listen(
         (fix) {
@@ -176,15 +247,108 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
       _stopStream();
       _scheduleBoundary();
     } finally {
-      _opening = false;
-      if (!_disposed && _resumed && generation != _generation) {
-        _evaluation = _evaluate();
-      }
+      _finishOpening(generation);
+    }
+  }
+
+  /// Повторно читает разрешение уже открытой подписки. Новую не создаёт.
+  ///
+  /// До успеха этой проверки новые отправки не начинаются. Устаревший
+  /// результат не снимает запрет и не сохраняет подписку.
+  Future<void> _confirmOpenStream(int generation, int ticket) async {
+    final enabled = await _serviceEnabled();
+    if (!_attemptCurrent(generation, ticket)) {
+      return;
+    }
+    if (enabled != true || !coordinator.hasSharingTarget(_now())) {
+      _failOpenStream(generation, ticket, null);
+      return;
+    }
+    final access = await _readAccess();
+    if (!_attemptCurrent(generation, ticket)) {
+      return;
+    }
+    if (access == null || !_canUse(access)) {
+      _failOpenStream(generation, ticket, access);
+      return;
+    }
+    if (!_attemptCurrent(generation, ticket)) {
+      return;
+    }
+    if (_positions == null || !coordinator.hasSharingTarget(_now())) {
+      _failOpenStream(generation, ticket, null);
+      return;
+    }
+    _sendsHeld = false;
+  }
+
+  /// Любая ошибка службы — это неизвестный статус, а не сохранённый доступ.
+  Future<bool?> _serviceEnabled() async {
+    try {
+      return await _device.isLocationServiceEnabled();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  bool _attemptCurrent(int generation, int ticket) {
+    return ticket == _confirmTicket &&
+        generation == _generation &&
+        !_disposed &&
+        _alive;
+  }
+
+  void _stopBecauseNoTargets() {
+    _generation++;
+    _confirmTicket++;
+    _sendsHeld = true;
+    _stopStream();
+    if (_opening) {
+      _retryAfterOpen = true;
+      _scheduleBoundary();
+      return;
+    }
+    _evaluation = _evaluate();
+  }
+
+  void _failOpenStream(int generation, int ticket, LocationAccess? access) {
+    if (!_attemptCurrent(generation, ticket)) {
+      return;
+    }
+    _sendsHeld = true;
+    if (access == LocationAccess.denied ||
+        access == LocationAccess.deniedForever) {
+      _requestedThisResume = true;
+    }
+    _stopStream();
+  }
+
+  /// Фактический статус. null — проверка не удалась, доступ не считается сохранённым.
+  Future<LocationAccess?> _readAccess() async {
+    try {
+      return await _device.checkPermission();
+    } on MissingPluginException {
+      rethrow;
+    } on PlatformException {
+      rethrow;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _finishOpening(int generation) {
+    _opening = false;
+    final retry = _retryAfterOpen || generation != _generation;
+    _retryAfterOpen = false;
+    if (!_disposed && _alive && retry) {
+      _evaluation = _evaluate();
+    } else if (_alive) {
+      _scheduleBoundary();
     }
   }
 
   void _onFix(LocationFix fix) {
-    if (!_resumed || _disposed || _sharing || !_usable(fix)) {
+    if (!_alive || _sharing || _sendsHeld || !_usable(fix)) {
       return;
     }
     final sample = LocationSample(
@@ -200,7 +364,7 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
     _sharing = true;
     _evaluation = coordinator.shareSample(sample).whenComplete(() {
       _sharing = false;
-      if (_disposed || !_resumed) {
+      if (!_alive) {
         return;
       }
       if (!coordinator.hasSharingTarget(_now())) {
@@ -213,7 +377,7 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
   void _scheduleBoundary() {
     _boundaryTimer?.cancel();
     _boundaryTimer = null;
-    if (_disposed || !_resumed) {
+    if (_disposed || !_alive) {
       return;
     }
     final moment = _now();
@@ -226,18 +390,33 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
       return;
     }
     _boundaryTimer = Timer(delay, () {
-      if (_disposed || !_resumed) {
+      if (!_alive) {
+        return;
+      }
+      if (!coordinator.hasSharingTarget(_now())) {
+        _stopBecauseNoTargets();
+        return;
+      }
+      if (_opening) {
+        _scheduleBoundary();
         return;
       }
       _evaluation = _evaluate();
     });
   }
 
+  bool get _alive => !_disposed && (_resumed || _inBackground);
+
   bool _canStart(int generation) {
     return !_disposed &&
         _resumed &&
         generation == _generation &&
         coordinator.hasSharingTarget(_now());
+  }
+
+  bool _canUse(LocationAccess access) {
+    return access == LocationAccess.granted ||
+        access == LocationAccess.whileInUse;
   }
 
   void _stopStream() {

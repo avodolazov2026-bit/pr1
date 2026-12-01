@@ -141,17 +141,20 @@ class _CreatedGroupsScreenState extends State<CreatedGroupsScreen>
       return;
     }
 
-    final creatorId = currentDemoUserId;
+    final creatorId = groupActorUserId;
+    if (creatorId.isEmpty) {
+      return;
+    }
     UserProfile profile;
     try {
       profile = await UserProfileStore.instance.loadProfile(
         userId: creatorId,
-        fallbackName: currentDemoUser.name,
+        fallbackName: groupActorName,
       );
     } catch (_) {
       profile = UserProfile(
         userId: creatorId,
-        displayName: currentDemoUser.name,
+        displayName: groupActorName,
         avatarId: defaultAvatarId,
       );
     }
@@ -653,9 +656,9 @@ class _NewGroupSheetState extends State<_NewGroupSheet> {
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: CircleAvatar(
-                child: Text(memberInitials(currentDemoUser.name)),
+                child: Text(memberInitials(groupActorName)),
               ),
-              title: Text('${currentDemoUser.name} — организатор'),
+              title: Text('$groupActorName — организатор'),
             ),
             const SizedBox(height: 20),
             Row(

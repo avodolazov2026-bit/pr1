@@ -11,7 +11,7 @@ void main() {
   const inviteeId = 'mikhail-ivanov';
 
   setUp(() {
-    currentDemoUserId = inviteeId;
+    readSessionUserId = () => inviteeId;
   });
 
   GeoGroup addGroup({
@@ -54,7 +54,7 @@ void main() {
         .where(
           (invitation) =>
               invitation.groupId == groupId &&
-              invitation.inviteeId == currentDemoUserId &&
+              invitation.inviteeId == sessionUserId! &&
               invitation.status == InvitationStatus.pending,
         )
         .length;
@@ -206,7 +206,7 @@ void main() {
     );
     expect(store.invitations.length, before);
 
-    currentDemoUserId = 'sergey';
+    readSessionUserId = () => 'sergey';
     expect(
       store.claimQrInvitation(buildGroupInvitePayload(group)),
       QrInviteClaimResult.alreadyMember,
@@ -217,7 +217,7 @@ void main() {
   testWidgets(
     'invitations screen adds a standard card and keeps the group private',
     (tester) async {
-      currentDemoUserId = 'elena-kuznetsova';
+      readSessionUserId = () => 'elena-kuznetsova';
       final group = addGroup(id: 'qr-screen');
       tester.view.physicalSize = const Size(800, 1600);
       tester.view.devicePixelRatio = 1;
@@ -266,9 +266,9 @@ void main() {
         isTrue,
       );
       final member = group.members.singleWhere(
-        (item) => item.id == currentDemoUserId,
+        (item) => item.id == sessionUserId!,
       );
-      expect(member.name, currentDemoUser.name);
+      expect(member.name, 'Вы');
       expect(member.avatarId, defaultAvatarId);
 
       await tester.enterText(
@@ -285,12 +285,12 @@ void main() {
   testWidgets('paste fills the field and does not create an invitation', (
     tester,
   ) async {
-    currentDemoUserId = 'dmitry-petrov';
+    readSessionUserId = () => 'dmitry-petrov';
     final group = addGroup(id: 'qr-paste');
     final payload = buildGroupInvitePayload(group);
     final store = GroupsStore.instance;
     final invitesBefore = store.invitations.length;
-    final badgeBefore = store.pendingInvitationCountFor(currentDemoUserId);
+    final badgeBefore = store.pendingInvitationCountFor(sessionUserId!);
     tester.view.physicalSize = const Size(800, 1600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -322,7 +322,7 @@ void main() {
       payload,
     );
     expect(store.invitations.length, invitesBefore);
-    expect(store.pendingInvitationCountFor(currentDemoUserId), badgeBefore);
+    expect(store.pendingInvitationCountFor(sessionUserId!), badgeBefore);
     expect(find.text('Встреча qr-paste'), findsNothing);
     expect(pendingCount(group.id), 0);
 
@@ -341,7 +341,7 @@ void main() {
   testWidgets('empty or unreadable clipboard does not change the field', (
     tester,
   ) async {
-    currentDemoUserId = 'olga-sokolova';
+    readSessionUserId = () => 'olga-sokolova';
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       SystemChannels.platform,
       (call) async {

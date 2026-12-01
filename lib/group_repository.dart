@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:geo_groups/foreground_location_sharing.dart';
@@ -14,6 +15,27 @@ abstract class GroupReadRepository {
     required DateTime startsAt,
     DateTime? endsAt,
   });
+
+  /// Подтверждённые сервером название, начало и срок. Память не меняет.
+  Future<GroupDetailsUpdate> updateGroupDetails({
+    required String groupId,
+    required String name,
+    required DateTime startsAt,
+    DateTime? endsAt,
+  });
+}
+
+/// Название и срок, которые сервер согласился записать.
+class GroupDetailsUpdate {
+  const GroupDetailsUpdate({
+    required this.name,
+    required this.startsAt,
+    required this.endsAt,
+  });
+
+  final String name;
+  final DateTime startsAt;
+  final DateTime? endsAt;
 }
 
 /// Какой источник групп использовать.
@@ -59,10 +81,107 @@ void publishLoadedGroups(
     return;
   }
   if (currentUserId != null && currentUserId.isNotEmpty) {
-    currentDemoUserId = currentUserId;
+    loadedAccountUserId = currentUserId;
   }
+  GroupsStore.instance.noteGroupsLoaded();
   GroupsStore.instance.replaceGroups(groups);
   notifySharingTargetsChanged();
+}
+
+/// Загрузка групп текущей сессии.
+///
+/// Смена UID очищает прежний список сразу. Ответ применяется, только если
+/// номер загрузки и UID сессии всё ещё те, для которых запрос начинался.
+///
+/// true — список этого пользователя записан этим вызовом или более новой
+/// загрузкой того же пользователя. false — результат не применён: сессии нет,
+/// пользователь сменился или ответ устарел и преемника для него нет.
+class AccountGroupLoader {
+  AccountGroupLoader({
+    required this.readUserId,
+    required this.loadGroups,
+    this.startup = SupabaseStartup.ready,
+  });
+
+  final String? Function() readUserId;
+  final Future<List<GeoGroup>> Function() loadGroups;
+  final SupabaseStartup startup;
+  Future<bool>? _latestLoad;
+
+  Future<bool> loadCurrent() {
+    final userId = _sessionUserId(readUserId());
+    final sameUser =
+        userId != null && userId == _sessionUserId(loadedAccountUserId);
+    if (!sameUser) {
+      GroupsStore.instance.clear();
+      notifySharingTargetsChanged();
+    }
+    if (userId == null) {
+      return Future<bool>.value(false);
+    }
+    final generation = GroupsStore.instance.beginLoad();
+    late final Future<bool> run;
+    run = _load(generation, userId, () => run);
+    _latestLoad = run;
+    return run;
+  }
+
+  Future<bool> _load(
+    int generation,
+    String userId,
+    Future<bool> Function() self,
+  ) async {
+    final List<GeoGroup> groups;
+    try {
+      groups = await loadGroups();
+    } catch (_) {
+      if (!GroupsStore.instance.isCurrentLoad(generation)) {
+        return _appliedByNewerLoad(userId, self());
+      }
+      if (_sessionUserId(readUserId()) != userId) {
+        await loadCurrent();
+        return false;
+      }
+      rethrow;
+    }
+    if (!GroupsStore.instance.isCurrentLoad(generation)) {
+      return _appliedByNewerLoad(userId, self());
+    }
+    if (_sessionUserId(readUserId()) != userId) {
+      await loadCurrent();
+      return false;
+    }
+    if (startup != SupabaseStartup.ready) {
+      return false;
+    }
+    publishLoadedGroups(startup, groups, currentUserId: userId);
+    return true;
+  }
+
+  /// Устаревший ответ не записывается. Если для того же пользователя уже есть
+  /// более новая загрузка, результат берётся у неё.
+  Future<bool> _appliedByNewerLoad(String userId, Future<bool> self) {
+    if (_sessionUserId(readUserId()) != userId) {
+      return Future<bool>.value(false);
+    }
+    final latest = _latestLoad;
+    if (latest == null || identical(latest, self)) {
+      return Future<bool>.value(false);
+    }
+    return latest;
+  }
+
+  void signOut() {
+    GroupsStore.instance.clear();
+    notifySharingTargetsChanged();
+  }
+}
+
+String? _sessionUserId(String? userId) {
+  if (userId == null || userId.isEmpty) {
+    return null;
+  }
+  return userId;
 }
 
 /// Текущий локальный список. В рантайме не выбирается без флага сборки.
@@ -80,6 +199,41 @@ class LocalGroupRepository implements GroupReadRepository {
   }) async {
     return GroupsStore.instance.nextId('group');
   }
+
+  @override
+  Future<GroupDetailsUpdate> updateGroupDetails({
+    required String groupId,
+    required String name,
+    required DateTime startsAt,
+    DateTime? endsAt,
+  }) async {
+    final group = GroupsStore.instance.groupById(groupId);
+    if (group == null) {
+      throw const GroupRequestException('Группа не найдена');
+    }
+    if (group.isFinished) {
+      throw const GroupRequestException('Завершённую группу нельзя изменить.');
+    }
+    final issue = validateGroupSchedule(
+      originalStartsAt: group.startsAt,
+      nextStartsAt: startsAt,
+      originalEndsAt: group.endsAt,
+      nextEndsAt: endsAt,
+      upcoming: group.isUpcoming,
+    );
+    if (issue != null) {
+      throw GroupRequestException(issue);
+    }
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      throw const GroupRequestException('Введите название группы');
+    }
+    return GroupDetailsUpdate(
+      name: trimmed,
+      startsAt: startsAt,
+      endsAt: endsAt,
+    );
+  }
 }
 
 typedef MembershipRows = Future<List<Map<String, dynamic>>> Function(
@@ -96,6 +250,13 @@ typedef CreateGroupCall = Future<Object?> Function({
   DateTime? endsAt,
 });
 
+typedef UpdateGroupDetailsCall = Future<Object?> Function({
+  required String groupId,
+  required String name,
+  required DateTime startsAt,
+  DateTime? endsAt,
+});
+
 /// Группы пользователя: сначала его строки memberships, затем связанные groups.
 class SupabaseGroupRepository implements GroupReadRepository {
   SupabaseGroupRepository({
@@ -103,14 +264,18 @@ class SupabaseGroupRepository implements GroupReadRepository {
     MembershipRows? memberships,
     GroupRows? groups,
     CreateGroupCall? createGroupCall,
+    UpdateGroupDetailsCall? updateGroupDetailsCall,
   }) : _memberships = memberships ?? _membershipsFromSupabase,
        _groups = groups ?? _groupsFromSupabase,
-       _createGroupCall = createGroupCall ?? _createGroupFromSupabase;
+       _createGroupCall = createGroupCall ?? _createGroupFromSupabase,
+       _updateGroupDetailsCall =
+           updateGroupDetailsCall ?? _updateGroupDetailsFromSupabase;
 
   final String? userId;
   final MembershipRows _memberships;
   final GroupRows _groups;
   final CreateGroupCall _createGroupCall;
+  final UpdateGroupDetailsCall _updateGroupDetailsCall;
 
   @override
   Future<List<GeoGroup>> loadMyGroups() async {
@@ -157,6 +322,80 @@ class SupabaseGroupRepository implements GroupReadRepository {
     }
     return created;
   }
+
+  @override
+  Future<GroupDetailsUpdate> updateGroupDetails({
+    required String groupId,
+    required String name,
+    required DateTime startsAt,
+    DateTime? endsAt,
+  }) async {
+    final Object? response;
+    try {
+      response = await _updateGroupDetailsCall(
+        groupId: groupId,
+        name: name,
+        startsAt: startsAt,
+        endsAt: endsAt,
+      );
+    } on PostgrestException catch (error, stackTrace) {
+      _logGroupDetails(error, stackTrace);
+      throw GroupRequestException(error.message);
+    } on AuthException catch (error, stackTrace) {
+      _logGroupDetails(error, stackTrace);
+      throw GroupRequestException(error.message);
+    }
+    final row = _leaveGroupRow(response);
+    final confirmedName = row?['name'];
+    final confirmedStart = _dateTime(row?['starts_at']);
+    if (row == null || confirmedName is! String || confirmedStart == null) {
+      throw const GroupRequestException('Сервер не подтвердил изменение группы');
+    }
+    return GroupDetailsUpdate(
+      name: confirmedName,
+      startsAt: confirmedStart,
+      endsAt: _dateTime(row['ends_at']),
+    );
+  }
+
+  /// Выход текущего пользователя через public.leave_group.
+  Future<void> leaveGroup(String groupId) async {
+    final Object? response;
+    try {
+      response = await Supabase.instance.client.rpc(
+        'leave_group',
+        params: {'p_group_id': groupId},
+      );
+    } on PostgrestException catch (error, stackTrace) {
+      _logLeaveGroup(error, stackTrace);
+      throw GroupRequestException(error.message);
+    } on AuthException catch (error, stackTrace) {
+      _logLeaveGroup(error, stackTrace);
+      throw GroupRequestException(error.message);
+    }
+    final row = _leaveGroupRow(response);
+    final outcome = row?['outcome'];
+    if (row == null || outcome is! String || outcome.isEmpty) {
+      throw const GroupRequestException('Сервер не подтвердил выход из группы');
+    }
+  }
+}
+
+Future<Object?> _updateGroupDetailsFromSupabase({
+  required String groupId,
+  required String name,
+  required DateTime startsAt,
+  DateTime? endsAt,
+}) {
+  return Supabase.instance.client.rpc(
+    'update_group_details',
+    params: {
+      'p_group_id': groupId,
+      'p_name': name,
+      'p_starts_at': startsAt.toUtc().toIso8601String(),
+      'p_ends_at': endsAt?.toUtc().toIso8601String(),
+    },
+  );
 }
 
 Future<Object?> _createGroupFromSupabase({
@@ -309,4 +548,61 @@ DateTime? _dateTime(Object? value) {
     return DateTime.tryParse(value);
   }
   return null;
+}
+
+Map<String, dynamic>? _leaveGroupRow(Object? response) {
+  if (response is List) {
+    if (response.isEmpty) {
+      return null;
+    }
+    final first = response.first;
+    if (first is Map) {
+      return Map<String, dynamic>.from(first);
+    }
+    return null;
+  }
+  if (response is Map) {
+    return Map<String, dynamic>.from(response);
+  }
+  return null;
+}
+
+void _logGroupDetails(Object error, StackTrace stackTrace) {
+  if (!kDebugMode) {
+    return;
+  }
+  if (error is PostgrestException) {
+    debugPrint(
+      'update_group_details failed: code=${error.code} message=${error.message}',
+    );
+    return;
+  }
+  if (error is AuthException) {
+    debugPrint(
+      'update_group_details failed: code=${error.code} message=${error.message}',
+    );
+    return;
+  }
+  debugPrint('update_group_details failed: ${error.runtimeType}: $error');
+  debugPrintStack(stackTrace: stackTrace);
+}
+
+void _logLeaveGroup(Object error, StackTrace stackTrace) {
+  if (!kDebugMode) {
+    return;
+  }
+  if (error is PostgrestException) {
+    debugPrint(
+      'leave_group failed: code=${error.code} message=${error.message}',
+    );
+    return;
+  }
+  if (error is AuthException) {
+    debugPrint(
+      'leave_group failed: code=${error.code} message=${error.message}',
+    );
+    return;
+  }
+  debugPrint('leave_group failed: ${error.runtimeType}: $error');
+  debugPrintStack(stackTrace: stackTrace);
 }

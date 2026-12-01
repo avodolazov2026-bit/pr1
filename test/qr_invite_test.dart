@@ -11,7 +11,7 @@ import 'package:geo_groups/theme/app_theme.dart';
 
 void main() {
   setUp(() {
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
   });
 
   GeoGroup organizerGroup({
@@ -32,12 +32,12 @@ void main() {
               ? endsAt.subtract(const Duration(hours: 1))
               : now.subtract(const Duration(minutes: 5))),
       endsAt: endsAt,
-      createdByUserId: currentDemoUserId,
+      createdByUserId: sessionUserId!,
       qrInviteToken: token,
       members: [
         GroupMember(
-          id: currentDemoUserId,
-          name: currentDemoUser.name,
+          id: sessionUserId!,
+          name: 'Вы',
           role: MemberRole.organizer,
         ),
       ],
@@ -78,10 +78,10 @@ void main() {
       createdAt: DateTime.now(),
       startsAt: DateTime.now().subtract(const Duration(minutes: 5)),
       endsAt: DateTime.now().add(const Duration(days: 1)),
-      createdByUserId: defaultDemoUserId,
+      createdByUserId: 'fixture-user',
       members: [
         GroupMember(
-          id: defaultDemoUserId,
+          id: 'fixture-user',
           name: 'Вы',
           role: MemberRole.organizer,
         ),
@@ -102,7 +102,7 @@ void main() {
       isFalse,
     );
 
-    currentDemoUserId = 'anna-smirnova';
+    readSessionUserId = () => 'anna-smirnova';
     final incoming = GroupsStore.instance.incomingPending
         .where((invitation) => invitation.groupId == group.id)
         .toList();
@@ -260,7 +260,7 @@ void main() {
     await tester.pumpWidget(MaterialApp(home: QrInviteScreen(group: ended)));
     expect(find.text('Скопировать код приглашения'), findsNothing);
 
-    currentDemoUserId = 'anna-smirnova';
+    readSessionUserId = () => 'anna-smirnova';
     await tester.pumpWidget(MaterialApp(home: QrInviteScreen(group: foreign)));
     expect(find.text('Скопировать код приглашения'), findsNothing);
   });
@@ -445,8 +445,9 @@ void main() {
   testWidgets('invite panel shows the period and highlights the link', (
     tester,
   ) async {
-    final startsAt = DateTime(2026, 11, 25, 18, 30);
-    final endsAt = DateTime(2026, 11, 26, 20, 0);
+    final now = DateTime.now();
+    final startsAt = now.subtract(const Duration(days: 2));
+    final endsAt = now.add(const Duration(days: 2));
     final group = organizerGroup(
       id: 'invite-period',
       name: '11',

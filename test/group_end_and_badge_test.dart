@@ -11,7 +11,7 @@ void main() {
   var sequence = 0;
 
   setUp(() {
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
   });
 
   GeoGroup buildGroup({
@@ -62,7 +62,7 @@ void main() {
   }
 
   test('participant cannot end someone else\'s group', () {
-    final group = buildGroup(inviteeId: currentDemoUserId, inviteeName: 'Вы');
+    final group = buildGroup(inviteeId: sessionUserId!, inviteeName: 'Вы');
     group.members.last.status = MembershipStatus.active;
     expect(GroupsStore.instance.endGroup(group), isFalse);
     expect(group.isActive, isTrue);
@@ -80,7 +80,7 @@ void main() {
     final invitation = GroupsStore.instance.invitations.last;
     expect(invitation.status, InvitationStatus.pending);
 
-    currentDemoUserId = 'organizer';
+    readSessionUserId = () => 'organizer';
     expect(GroupsStore.instance.endGroup(group), isTrue);
     expect(group.endedByOrganizer, isTrue);
     expect(group.isActive, isFalse);
@@ -176,7 +176,7 @@ void main() {
     tester,
   ) async {
     final group = buildGroup(
-      inviteeId: currentDemoUserId,
+      inviteeId: sessionUserId!,
       inviteeName: 'Вы',
       inviteeIsOrganizer: true,
       indefinite: true,
@@ -232,7 +232,7 @@ void main() {
   });
 
   testWidgets('participant can leave and cannot end the group', (tester) async {
-    final group = buildGroup(inviteeId: currentDemoUserId, inviteeName: 'Вы');
+    final group = buildGroup(inviteeId: sessionUserId!, inviteeName: 'Вы');
     group.members.last.status = MembershipStatus.active;
 
     await tester.pumpWidget(MaterialApp(home: GroupScreen(group: group)));
@@ -247,7 +247,7 @@ void main() {
     tester,
   ) async {
     final group = buildGroup(
-      inviteeId: currentDemoUserId,
+      inviteeId: sessionUserId!,
       inviteeName: 'Вы',
       active: false,
     );
@@ -263,7 +263,7 @@ void main() {
 
   testWidgets('already ended group has no end action', (tester) async {
     final group = buildGroup(
-      inviteeId: currentDemoUserId,
+      inviteeId: sessionUserId!,
       inviteeName: 'Вы',
       inviteeIsOrganizer: true,
       active: false,
@@ -321,17 +321,15 @@ void main() {
       ),
     );
 
-    currentDemoUserId = firstUser;
+    readSessionUserId = () => firstUser;
     expect(store.pendingInvitationCountFor(firstUser), 2);
     await pumpHome(tester);
     expect(find.text('2'), findsOneWidget);
     expect(find.text('99+'), findsNothing);
 
-    await tester.tap(find.byIcon(Icons.switch_account_outlined));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Елена Кузнецова'));
-    await tester.pumpAndSettle();
-    expect(currentDemoUserId, secondUser);
+    readSessionUserId = () => secondUser;
+    await pumpHome(tester);
+    expect(sessionUserId, secondUser);
     expect(find.text('1'), findsOneWidget);
     expect(find.text('2'), findsNothing);
 
@@ -343,12 +341,12 @@ void main() {
     expect(find.text('Присоединиться по приглашению'), findsOneWidget);
     expect(find.text('1'), findsNothing);
 
-    currentDemoUserId = firstUser;
+    readSessionUserId = () => firstUser;
     await pumpHome(tester);
     expect(find.text('2'), findsOneWidget);
-    currentDemoUserId = 'organizer';
+    readSessionUserId = () => 'organizer';
     expect(store.endGroup(firstActive), isTrue);
-    currentDemoUserId = firstUser;
+    readSessionUserId = () => firstUser;
     await pumpHome(tester);
     expect(store.pendingInvitationCountFor(firstUser), 1);
     expect(find.text('1'), findsOneWidget);
@@ -357,7 +355,7 @@ void main() {
   testWidgets('badge is hidden when there are no pending invitations', (
     tester,
   ) async {
-    currentDemoUserId = 'dmitry-petrov';
+    readSessionUserId = () => 'dmitry-petrov';
     await pumpHome(tester);
     expect(find.text('Присоединиться по приглашению'), findsOneWidget);
     expect(find.text('1'), findsNothing);

@@ -47,7 +47,7 @@ DateTime _endedAfter(DateTime startsAt, DateTime now) {
 
 void main() {
   setUp(() {
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
   });
 
   GeoGroup buildGroup({
@@ -55,7 +55,7 @@ void main() {
     required DateTime startsAt,
     DateTime? endsAt,
     bool endedByOrganizer = false,
-    String memberId = defaultDemoUserId,
+    String memberId = 'fixture-user',
     MemberRole role = MemberRole.organizer,
   }) {
     final group = GeoGroup(
@@ -64,12 +64,12 @@ void main() {
       createdAt: DateTime.now().subtract(const Duration(days: 1)),
       startsAt: startsAt,
       endsAt: endsAt,
-      createdByUserId: defaultDemoUserId,
+      createdByUserId: 'fixture-user',
       qrInviteToken: 'token-$id',
       members: [
         GroupMember(
           id: memberId,
-          name: memberId == defaultDemoUserId ? 'Вы' : 'Участник',
+          name: memberId == 'fixture-user' ? 'Вы' : 'Участник',
           role: role,
           status: MembershipStatus.active,
         ),
@@ -226,7 +226,7 @@ void main() {
       id: 'move-start',
       startsAt: start,
       endsAt: start.add(const Duration(hours: 3)),
-      memberId: defaultDemoUserId,
+      memberId: 'fixture-user',
     );
     group.members.add(
       GroupMember(
@@ -312,7 +312,7 @@ void main() {
       role: MemberRole.organizer,
     );
     GroupsStore.instance.addGroup(group);
-    currentDemoUserId = 'mikhail-ivanov';
+    readSessionUserId = () => 'mikhail-ivanov';
     final store = GroupsStore.instance;
 
     expect(
@@ -335,19 +335,19 @@ void main() {
       role: MemberRole.organizer,
     );
     store.addGroup(cancelled);
-    currentDemoUserId = 'elena-kuznetsova';
+    readSessionUserId = () => 'elena-kuznetsova';
     expect(
       store.claimQrInvitation(buildGroupInvitePayload(cancelled)),
       QrInviteClaimResult.added,
     );
     final pending = store.invitations.last;
-    currentDemoUserId = 'maria-organizer';
+    readSessionUserId = () => 'maria-organizer';
     expect(store.endGroup(cancelled), isTrue);
     expect(cancelled.statusBadge, 'Отменена');
     expect(cancelled.isFinished, isTrue);
-    currentDemoUserId = pending.inviteeId;
+    readSessionUserId = () => pending.inviteeId;
     expect(store.acceptInvitation(pending), InvitationAcceptResult.groupEnded);
-    currentDemoUserId = 'dmitry-petrov';
+    readSessionUserId = () => 'dmitry-petrov';
     expect(
       store.claimQrInvitation(buildGroupInvitePayload(cancelled)),
       QrInviteClaimResult.inactive,
@@ -365,13 +365,13 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    currentDemoUserId = 'schedule-only-user';
+    readSessionUserId = () => 'schedule-only-user';
     final now = DateTime.now();
     final active = buildGroup(
       id: 'section-active',
       startsAt: now.subtract(const Duration(hours: 1)),
       endsAt: now.add(const Duration(hours: 4)),
-      memberId: currentDemoUserId,
+      memberId: sessionUserId!,
       role: MemberRole.participant,
     );
     active.name = 'Секция активная';
@@ -379,21 +379,21 @@ void main() {
       id: 'section-active-later',
       startsAt: now.subtract(const Duration(hours: 2)),
       endsAt: now.add(const Duration(days: 2)),
-      memberId: currentDemoUserId,
+      memberId: sessionUserId!,
       role: MemberRole.participant,
     );
     laterActive.name = 'Секция активная позже';
     final indefinite = buildGroup(
       id: 'section-open',
       startsAt: now.subtract(const Duration(hours: 3)),
-      memberId: currentDemoUserId,
+      memberId: sessionUserId!,
       role: MemberRole.participant,
     );
     indefinite.name = 'Секция бессрочная';
     final upcoming = buildGroup(
       id: 'section-upcoming',
       startsAt: _laterThisWeek(now),
-      memberId: currentDemoUserId,
+      memberId: sessionUserId!,
       role: MemberRole.participant,
     );
     upcoming.name = 'Секция запланированная';
@@ -402,7 +402,7 @@ void main() {
       id: 'section-finished',
       startsAt: finishedStart,
       endsAt: _endedAfter(finishedStart, now),
-      memberId: currentDemoUserId,
+      memberId: sessionUserId!,
       role: MemberRole.participant,
     );
     finished.name = 'Секция завершённая';
@@ -470,13 +470,13 @@ void main() {
   });
 
   testWidgets('an empty upcoming section has no header', (tester) async {
-    currentDemoUserId = 'active-only-user';
+    readSessionUserId = () => 'active-only-user';
     final now = DateTime.now();
     final group = buildGroup(
       id: 'only-active',
       startsAt: now.subtract(const Duration(minutes: 10)),
       endsAt: now.add(const Duration(hours: 1)),
-      memberId: currentDemoUserId,
+      memberId: sessionUserId!,
       role: MemberRole.participant,
     );
     GroupsStore.instance.addGroup(group);
@@ -597,13 +597,13 @@ void main() {
   testWidgets(
     'a planned card shows the active status after the list refreshes',
     (tester) async {
-      currentDemoUserId = 'status-refresh-user';
+      readSessionUserId = () => 'status-refresh-user';
       final now = DateTime.now();
       final group = buildGroup(
         id: 'status-refresh',
         startsAt: now.add(const Duration(hours: 2)),
         endsAt: now.add(const Duration(hours: 5)),
-        memberId: currentDemoUserId,
+        memberId: sessionUserId!,
         role: MemberRole.participant,
       );
       group.name = 'Скоро начнётся';
@@ -629,13 +629,13 @@ void main() {
   testWidgets('returning from a group refreshes a stale list status', (
     tester,
   ) async {
-    currentDemoUserId = 'status-return-user';
+    readSessionUserId = () => 'status-return-user';
     final now = DateTime.now();
     final group = buildGroup(
       id: 'status-return',
       startsAt: now.add(const Duration(hours: 2)),
       endsAt: now.add(const Duration(hours: 5)),
-      memberId: currentDemoUserId,
+      memberId: sessionUserId!,
       role: MemberRole.participant,
     );
     group.name = 'Вернуться к списку';
@@ -658,14 +658,14 @@ void main() {
   testWidgets('a list without future transitions stays mounted', (
     tester,
   ) async {
-    currentDemoUserId = 'status-finished-user';
+    readSessionUserId = () => 'status-finished-user';
     final now = DateTime.now();
     final finishedStart = _earlierThisWeek(now);
     final group = buildGroup(
       id: 'status-no-timer',
       startsAt: finishedStart,
       endsAt: _endedAfter(finishedStart, now),
-      memberId: currentDemoUserId,
+      memberId: sessionUserId!,
       role: MemberRole.participant,
     );
     GroupsStore.instance.addGroup(group);
@@ -681,13 +681,13 @@ void main() {
   testWidgets('the open list becomes active when the status timer fires', (
     tester,
   ) async {
-    currentDemoUserId = 'status-timer-user';
+    readSessionUserId = () => 'status-timer-user';
     final startsAt = DateTime.now().add(const Duration(seconds: 1));
     final group = buildGroup(
       id: 'status-timer',
       startsAt: startsAt,
       endsAt: startsAt.add(const Duration(hours: 2)),
-      memberId: currentDemoUserId,
+      memberId: sessionUserId!,
       role: MemberRole.participant,
     );
     group.name = 'Таймер статуса';
@@ -716,7 +716,7 @@ void main() {
   testWidgets('created groups become active when the status timer fires', (
     tester,
   ) async {
-    currentDemoUserId = 'created-timer-user';
+    readSessionUserId = () => 'created-timer-user';
     final startsAt = DateTime.now().add(const Duration(seconds: 1));
     final group = GeoGroup(
       id: 'created-status-timer',
@@ -724,10 +724,10 @@ void main() {
       createdAt: DateTime.now(),
       startsAt: startsAt,
       endsAt: startsAt.add(const Duration(hours: 2)),
-      createdByUserId: currentDemoUserId,
+      createdByUserId: sessionUserId!,
       members: [
         GroupMember(
-          id: currentDemoUserId,
+          id: sessionUserId!,
           name: 'Организатор',
           role: MemberRole.organizer,
         ),
@@ -756,13 +756,13 @@ void main() {
   });
 
   testWidgets('disposing the list cancels the status timer', (tester) async {
-    currentDemoUserId = 'status-dispose-user';
+    readSessionUserId = () => 'status-dispose-user';
     final now = DateTime.now();
     final group = buildGroup(
       id: 'status-dispose',
       startsAt: now.add(const Duration(minutes: 30)),
       endsAt: now.add(const Duration(hours: 2)),
-      memberId: currentDemoUserId,
+      memberId: sessionUserId!,
       role: MemberRole.participant,
     );
     GroupsStore.instance.addGroup(group);
@@ -777,7 +777,7 @@ void main() {
   testWidgets('created groups caption is hidden when the period is empty', (
     tester,
   ) async {
-    currentDemoUserId = 'caption-empty-creator';
+    readSessionUserId = () => 'caption-empty-creator';
 
     await tester.pumpWidget(const MaterialApp(home: CreatedGroupsScreen()));
 
@@ -789,7 +789,7 @@ void main() {
   testWidgets('created groups caption appears above a non-empty list', (
     tester,
   ) async {
-    currentDemoUserId = 'caption-creator';
+    readSessionUserId = () => 'caption-creator';
     final now = DateTime.now();
     GroupsStore.instance.addGroup(
       GeoGroup(
@@ -798,10 +798,10 @@ void main() {
         createdAt: now,
         startsAt: now.subtract(const Duration(minutes: 5)),
         endsAt: now.add(const Duration(hours: 2)),
-        createdByUserId: currentDemoUserId,
+        createdByUserId: sessionUserId!,
         members: [
           GroupMember(
-            id: currentDemoUserId,
+            id: sessionUserId!,
             name: 'Организатор',
             role: MemberRole.organizer,
           ),
@@ -819,7 +819,7 @@ void main() {
   testWidgets('active groups note is hidden without active groups', (
     tester,
   ) async {
-    currentDemoUserId = 'caption-finished-member';
+    readSessionUserId = () => 'caption-finished-member';
     final now = DateTime.now();
     final finishedStart = _earlierThisWeek(now);
     GroupsStore.instance.addGroup(
@@ -827,7 +827,7 @@ void main() {
         id: 'caption-finished-only',
         startsAt: finishedStart,
         endsAt: _endedAfter(finishedStart, now),
-        memberId: currentDemoUserId,
+        memberId: sessionUserId!,
         role: MemberRole.participant,
       ),
     );
@@ -842,13 +842,13 @@ void main() {
   testWidgets('active groups note appears under the active section', (
     tester,
   ) async {
-    currentDemoUserId = 'caption-active-member';
+    readSessionUserId = () => 'caption-active-member';
     final now = DateTime.now();
     final group = buildGroup(
       id: 'caption-active',
       startsAt: now.subtract(const Duration(minutes: 10)),
       endsAt: now.add(const Duration(hours: 2)),
-      memberId: currentDemoUserId,
+      memberId: sessionUserId!,
       role: MemberRole.participant,
     );
     group.name = 'Моя активная';

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -12,10 +14,15 @@ class InvitationsScreen extends StatefulWidget {
     super.key,
     this.invitations,
     this.onInvitationsChanged,
+    this.reloadGroups,
   });
 
   final GroupInvitationRepository? invitations;
   final Future<void> Function()? onInvitationsChanged;
+
+  /// Загрузка групп текущей сессии после записи членства.
+  /// true — список этого пользователя записан.
+  final Future<bool> Function()? reloadGroups;
 
   @override
   State<InvitationsScreen> createState() => _InvitationsScreenState();
@@ -26,20 +33,24 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
   var _loadingSaved = false;
   var _saved = const <SavedGroupInvitation>[];
   String? _joiningId;
+  String? _boundSession;
 
   @override
   void initState() {
     super.initState();
     groupFlowRevision.addListener(_onGroupFlowChanged);
+    sessionEpoch.addListener(_onSessionEpoch);
+    _boundSession = sessionUserId;
     if (widget.invitations != null) {
-      _loadingSaved = true;
-      _loadSaved();
+      _loadingSaved = sessionUserId != null;
+      _loadSaved(forUser: sessionUserId);
     }
   }
 
   @override
   void dispose() {
     groupFlowRevision.removeListener(_onGroupFlowChanged);
+    sessionEpoch.removeListener(_onSessionEpoch);
     _payloadController.dispose();
     super.dispose();
   }
@@ -50,14 +61,44 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
     }
   }
 
-  Future<void> _loadSaved() async {
+  /// Смена UID на открытом экране. Маршрут при этом не закрывается.
+  void _onSessionEpoch() {
+    if (!mounted) {
+      return;
+    }
+    final current = sessionUserId;
+    if (current == _boundSession) {
+      return;
+    }
+    _boundSession = current;
+    ScaffoldMessenger.of(context).clearSnackBars();
+    setState(() {
+      _saved = const [];
+      _joiningId = null;
+      _loadingSaved = current != null && widget.invitations != null;
+    });
+    if (current != null) {
+      _loadSaved(forUser: current);
+    }
+  }
+
+  Future<void> _loadSaved({
+    bool reportErrors = true,
+    String? forUser,
+    int? generation,
+  }) async {
     final invitations = widget.invitations;
     if (invitations == null) {
       return;
     }
+    final userId = forUser ?? sessionUserId;
+    final epoch = generation ?? sessionEpoch.value;
+    if (userId == null || !_sameSession(userId, epoch)) {
+      return;
+    }
     try {
       final rows = await invitations.listSaved();
-      if (!mounted) {
+      if (!_sameSession(userId, epoch)) {
         return;
       }
       setState(() {
@@ -65,13 +106,15 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
         _loadingSaved = false;
       });
     } on PostgrestException catch (error) {
-      if (!mounted) {
+      if (!_sameSession(userId, epoch)) {
         return;
       }
       setState(() => _loadingSaved = false);
-      _showSnackBar(error.message);
+      if (reportErrors) {
+        _showSnackBar(error.message);
+      }
     } catch (_) {
-      if (!mounted) {
+      if (!_sameSession(userId, epoch)) {
         return;
       }
       setState(() => _loadingSaved = false);
@@ -83,41 +126,113 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
     if (invitations == null || _joiningId != null) {
       return;
     }
+    final joinedAs = sessionUserId;
+    final generation = sessionEpoch.value;
     final savedBefore = _saved;
     setState(() => _joiningId = invitation.savedInvitationId);
     try {
       final result = await invitations.acceptSaved(invitation.savedInvitationId);
-      if (!mounted) {
+      if (!_sameSession(joinedAs, generation)) {
         return;
       }
       if (result == null) {
         _showSnackBar('Приглашение недоступно');
         return;
       }
-      if (result.membershipResult == MembershipResult.joined) {
-        await _loadSaved();
-        await widget.onInvitationsChanged?.call();
-        if (mounted) {
-          _showSnackBar('Вы вступили в группу');
-        }
+      final listUpdated = await _reloadGroups();
+      if (!_sameSession(joinedAs, generation)) {
         return;
       }
-      await widget.onInvitationsChanged?.call();
-      await _loadSaved();
-      if (mounted) {
-        _showSnackBar('Вы уже участвуете в этой группе');
+      await _refreshInvitationViews(joinedAs, generation);
+      if (!_sameSession(joinedAs, generation)) {
+        return;
       }
+      if (!listUpdated) {
+        _showReloadProblem(joinedAs, generation);
+        return;
+      }
+      if (result.membershipResult == MembershipResult.joined) {
+        _showSnackBar('Вы вступили в группу');
+        return;
+      }
+      _showSnackBar('Вы уже участвуете в этой группе');
     } on PostgrestException catch (error) {
-      if (!mounted) {
+      if (!_sameSession(joinedAs, generation)) {
         return;
       }
       setState(() => _saved = savedBefore);
       _showSnackBar(error.message);
     } finally {
-      if (mounted) {
+      if (_sameSession(joinedAs, generation)) {
         setState(() => _joiningId = null);
       }
     }
+  }
+
+  /// Сессия и её поколение те же, что начали операцию.
+  /// Повторный вход того же UID — уже другое поколение.
+  bool _sameSession(String? userId, int generation) =>
+      mounted && sessionUserId == userId && sessionEpoch.value == generation;
+
+  /// Ошибка списка приглашений или счётчика не отменяет уже принятое приглашение.
+  Future<void> _refreshInvitationViews(String? userId, int generation) async {
+    if (!_sameSession(userId, generation)) {
+      return;
+    }
+    try {
+      await _loadSaved(
+        reportErrors: false,
+        forUser: userId,
+        generation: generation,
+      );
+    } catch (_) {}
+    if (!_sameSession(userId, generation)) {
+      return;
+    }
+    try {
+      await widget.onInvitationsChanged?.call();
+    } catch (_) {}
+  }
+
+  /// true, если загрузчик не задан или список этого пользователя записан.
+  /// Ошибка загрузки не отменяет уже сохранённое членство.
+  Future<bool> _reloadGroups() async {
+    final reload = widget.reloadGroups;
+    if (reload == null) {
+      return true;
+    }
+    try {
+      return await reload();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _retryReload(String? userId, int generation) async {
+    if (!_sameSession(userId, generation)) {
+      return;
+    }
+    final listUpdated = await _reloadGroups();
+    if (!_sameSession(userId, generation)) {
+      return;
+    }
+    if (listUpdated) {
+      _showSnackBar('Список групп обновлён.');
+      return;
+    }
+    _showReloadProblem(userId, generation);
+  }
+
+  void _showReloadProblem(String? userId, int generation) {
+    _showSnackBar(
+      'Вступление сохранено, но список групп не обновился.',
+      onRetry: () {
+        if (!_sameSession(userId, generation)) {
+          return;
+        }
+        unawaited(_retryReload(userId, generation));
+      },
+    );
   }
 
   Future<void> _pastePayload() async {
@@ -145,10 +260,17 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
     });
   }
 
-  void _showSnackBar(String message) {
+  void _showSnackBar(String message, {VoidCallback? onRetry}) {
     final messenger = ScaffoldMessenger.of(context);
     messenger.clearSnackBars();
-    messenger.showSnackBar(SnackBar(content: Text(message)));
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        action: onRetry == null
+            ? null
+            : SnackBarAction(label: 'Повторить', onPressed: onRetry),
+      ),
+    );
   }
 
   Future<void> _claimPayload() async {

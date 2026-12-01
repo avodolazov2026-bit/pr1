@@ -55,7 +55,8 @@ LocationRepository locationRepositoryFor(SupabaseStartup startup) {
   return LocalLocationRepository();
 }
 
-/// Позиции группы из public.locations. RLS остаётся на стороне базы.
+/// Позиции группы из public.locations.
+/// Чтение по-прежнему ограничено RLS. Запись идёт через upsert_group_location.
 class SupabaseLocationRepository implements LocationRepository {
   SupabaseLocationRepository({
     LocationRows? locations,
@@ -91,26 +92,23 @@ class SupabaseLocationRepository implements LocationRepository {
     required GeoCoordinate coordinate,
   }) {
     return _upsert(
-      locationUpsertRow(
-        groupId: groupId,
-        userId: userId,
-        coordinate: coordinate,
-      ),
+      locationUpsertRow(groupId: groupId, coordinate: coordinate),
     );
   }
 }
 
-/// Строка для upsert. updated_at не передаётся: его выставляет база.
+const locationUpsertRpcName = 'upsert_group_location';
+
+/// Параметры [locationUpsertRpcName].
+/// Пользователя функция берёт из auth.uid(), время точки ставит база.
 Map<String, dynamic> locationUpsertRow({
   required String groupId,
-  required String userId,
   required GeoCoordinate coordinate,
 }) {
   return {
-    'group_id': groupId,
-    'user_id': userId,
-    'latitude': coordinate.latitude,
-    'longitude': coordinate.longitude,
+    'p_group_id': groupId,
+    'p_latitude': coordinate.latitude,
+    'p_longitude': coordinate.longitude,
   };
 }
 
@@ -156,10 +154,8 @@ Future<List<Map<String, dynamic>>> _locationsFromSupabase(
   return _rowMaps(rows);
 }
 
-Future<void> _upsertLocation(Map<String, dynamic> row) {
-  return Supabase.instance.client
-      .from('locations')
-      .upsert(row, onConflict: 'group_id,user_id', defaultToNull: false);
+Future<void> _upsertLocation(Map<String, dynamic> params) {
+  return Supabase.instance.client.rpc(locationUpsertRpcName, params: params);
 }
 
 /// INSERT и UPDATE public.locations только для одной группы.

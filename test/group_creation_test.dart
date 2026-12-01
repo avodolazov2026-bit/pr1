@@ -19,7 +19,7 @@ void main() {
   late List<GroupInvitation> invitationsBefore;
 
   setUp(() {
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
     groupsBefore = List<GeoGroup>.of(GroupsStore.instance.groups);
     invitationsBefore = List<GroupInvitation>.of(
       GroupsStore.instance.invitations,
@@ -27,7 +27,7 @@ void main() {
   });
 
   tearDown(() {
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
     GroupsStore.instance.groups
       ..clear()
       ..addAll(groupsBefore);
@@ -62,7 +62,7 @@ void main() {
 
   test('an empty creator avatar falls back to the default preset', () {
     final members = membersForNewGroup(
-      creatorId: currentDemoUserId,
+      creatorId: sessionUserId!,
       creatorName: 'Вы',
       creatorAvatarId: '',
     );
@@ -72,7 +72,7 @@ void main() {
   });
 
   test('a newly created group is both mine and created', () {
-    currentDemoUserId = 'listed-creator';
+    readSessionUserId = () => 'listed-creator';
     final now = DateTime.now();
     final group = GeoGroup(
       id: 'listed-created-group',
@@ -80,9 +80,9 @@ void main() {
       createdAt: now,
       startsAt: now.subtract(const Duration(minutes: 5)),
       endsAt: now.add(const Duration(hours: 2)),
-      createdByUserId: currentDemoUserId,
+      createdByUserId: sessionUserId!,
       members: membersForNewGroup(
-        creatorId: currentDemoUserId,
+        creatorId: sessionUserId!,
         creatorName: 'Ника',
         creatorAvatarId: 'amber_star',
       ),
@@ -100,7 +100,7 @@ void main() {
       hasLength(1),
     );
     expect(
-      group.members.where((member) => member.id == currentDemoUserId),
+      group.members.where((member) => member.id == sessionUserId!),
       hasLength(1),
     );
   });
@@ -113,7 +113,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    currentDemoUserId = 'new-group-creator';
+    readSessionUserId = () => 'new-group-creator';
     SharedPreferences.setMockInitialValues({
       'user_profile.new-group-creator.display_name': 'Ника',
       'user_profile.new-group-creator.avatar_id': 'amber_star',
@@ -145,7 +145,7 @@ void main() {
     final group = created.single;
     expect(group.createdByUserId, 'new-group-creator');
     expect(group.members, hasLength(1));
-    expect(group.members.single.id, currentDemoUserId);
+    expect(group.members.single.id, sessionUserId!);
     expect(group.members.single.name, 'Ника');
     expect(group.members.single.avatarId, 'amber_star');
     expect(group.members.single.role, MemberRole.organizer);
@@ -170,14 +170,14 @@ void main() {
       createdAt: now,
       startsAt: now.subtract(const Duration(minutes: 10)),
       endsAt: now.add(const Duration(hours: 2)),
-      createdByUserId: currentDemoUserId,
+      createdByUserId: sessionUserId!,
       members: membersForNewGroup(
-        creatorId: currentDemoUserId,
-        creatorName: currentDemoUser.name,
+        creatorId: sessionUserId!,
+        creatorName: 'Вы',
         creatorAvatarId: defaultAvatarId,
         others: [
           GroupMember(
-            id: currentDemoUserId,
+            id: sessionUserId!,
             name: 'Дубль',
             status: MembershipStatus.invited,
           ),
@@ -185,7 +185,7 @@ void main() {
       ),
       memberLocations: [
         GroupMemberLocation(
-          memberId: currentDemoUserId,
+          memberId: sessionUserId!,
           coordinate: GeoCoordinate(latitude: 59.93, longitude: 30.31),
           updatedAt: now,
         ),
@@ -234,7 +234,7 @@ void main() {
       endsAt: now.add(const Duration(hours: 2)),
       members: [
         GroupMember(
-          id: currentDemoUserId,
+          id: sessionUserId!,
           name: 'Вы',
           role: MemberRole.organizer,
         ),
@@ -491,11 +491,11 @@ GeoGroup _createdGroup({
     createdAt: DateTime.now(),
     startsAt: startsAt,
     endsAt: endsAt,
-    createdByUserId: currentDemoUserId,
+    createdByUserId: sessionUserId!,
     qrInviteToken: qrInviteToken,
     members: [
       GroupMember(
-        id: currentDemoUserId,
+        id: sessionUserId!,
         name: 'Вы',
         role: role,
         status: MembershipStatus.active,

@@ -9,11 +9,14 @@ void main() {
   late List<GeoGroup> groupsBefore;
 
   setUp(() {
+    readSessionUserId = () => 'fixture-user';
+
     groupsBefore = List<GeoGroup>.of(GroupsStore.instance.groups);
   });
 
   tearDown(() {
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
+    loadedAccountUserId = null;
     GroupsStore.instance.replaceGroups(groupsBefore);
   });
 
@@ -44,19 +47,33 @@ void main() {
     );
   });
 
-  test('local mode keeps the demo groups', () {
-    final demoIds = GroupsStore.instance.groups
-        .map((group) => group.id)
-        .toList();
+  test('local mode keeps the current list', () {
+    final group = GeoGroup(
+      id: 'local-kept',
+      name: 'Локальная',
+      createdAt: DateTime.utc(2026, 11, 20),
+      startsAt: DateTime.utc(2026, 11, 20, 9),
+      endsAt: DateTime.utc(2026, 11, 20, 12),
+      createdByUserId: sessionUserId!,
+      members: [
+        GroupMember(
+          id: sessionUserId!,
+          name: 'Вы',
+          role: MemberRole.organizer,
+        ),
+      ],
+    );
+    GroupsStore.instance.addGroup(group);
 
     publishLoadedGroups(SupabaseStartup.local, const []);
     publishLoadedGroups(SupabaseStartup.failed, const []);
 
-    expect(GroupsStore.instance.groups.map((group) => group.id), demoIds);
+    expect(GroupsStore.instance.groups.map((item) => item.id), ['local-kept']);
     expect(GroupsStore.instance.myGroups, isNotEmpty);
   });
 
-  test('a ready supabase list replaces demo groups in the live store', () {
+  test('a ready supabase list replaces the live store for that session', () {
+    readSessionUserId = () => 'user-1';
     final groups = mapSupabaseGroups(
       currentUserId: 'user-1',
       memberships: [
@@ -89,7 +106,18 @@ void main() {
     );
   });
 
-  test('an empty supabase list clears demo groups', () {
+  test('an empty supabase list clears the stored groups', () {
+    GroupsStore.instance.addGroup(
+      GeoGroup(
+        id: 'to-clear',
+        name: 'Старая',
+        createdAt: DateTime.utc(2026, 11, 20),
+        startsAt: DateTime.utc(2026, 11, 20, 9),
+        endsAt: DateTime.utc(2026, 11, 20, 12),
+        members: [GroupMember(id: 'user-1', name: 'Участник')],
+      ),
+    );
+
     publishLoadedGroups(
       SupabaseStartup.ready,
       const [],
@@ -100,14 +128,14 @@ void main() {
     expect(GroupsStore.instance.myGroups, isEmpty);
   });
 
-  test('local repository returns the demo membership list', () async {
+  test('local repository returns the stored membership list', () async {
     final groups = await LocalGroupRepository().loadMyGroups();
 
     expect(groups, GroupsStore.instance.myGroups);
   });
 
   test('supabase rows become the current user group', () {
-    currentDemoUserId = 'user-1';
+    readSessionUserId = () => 'user-1';
     final groups = mapSupabaseGroups(
       currentUserId: 'user-1',
       memberships: [

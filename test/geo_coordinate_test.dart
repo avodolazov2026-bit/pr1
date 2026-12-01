@@ -195,25 +195,42 @@ void main() {
     expect(group.memberLocation('alexey'), isNull);
   });
 
-  test('the picnic demo locations belong only to its members', () {
-    final picnic = GroupsStore.instance.groupById('picnic');
-    final concert = GroupsStore.instance.groupById('concert');
-    expect(picnic, isNotNull);
-    expect(concert, isNotNull);
-    expect(picnic!.memberLocations, isNotEmpty);
-    expect(concert!.memberLocations, isEmpty);
+  test('member locations belong only to members of that group', () {
+    final now = DateTime.now();
+    final withLocations = GeoGroup(
+      id: 'with-locations',
+      name: 'С точками',
+      createdAt: now,
+      startsAt: now,
+      endsAt: now.add(const Duration(hours: 2)),
+      members: [
+        GroupMember(id: 'maria', name: 'Мария'),
+        GroupMember(id: 'alexey', name: 'Алексей'),
+      ],
+      memberLocations: [
+        GroupMemberLocation(
+          memberId: 'maria',
+          coordinate: GeoCoordinate(latitude: 55.75, longitude: 37.62),
+          updatedAt: now,
+        ),
+      ],
+    );
+    final withoutLocations = GeoGroup(
+      id: 'without-locations',
+      name: 'Без точек',
+      createdAt: now,
+      startsAt: now,
+      endsAt: now.add(const Duration(hours: 2)),
+      members: [GroupMember(id: 'maria', name: 'Мария')],
+    );
 
-    final memberIds = picnic.members.map((member) => member.id).toSet();
-    final locationIds = picnic.memberLocations.map(
+    expect(withLocations.memberLocations, isNotEmpty);
+    expect(withoutLocations.memberLocations, isEmpty);
+    final memberIds = withLocations.members.map((member) => member.id).toSet();
+    final locationIds = withLocations.memberLocations.map(
       (location) => location.memberId,
     );
-    expect(locationIds.toSet().length, picnic.memberLocations.length);
+    expect(locationIds.toSet().length, withLocations.memberLocations.length);
     expect(memberIds.containsAll(locationIds), isTrue);
-    expect(
-      picnic.memberLocations.every(
-        (location) => DateTime.now().difference(location.updatedAt).inHours < 1,
-      ),
-      isTrue,
-    );
   });
 }

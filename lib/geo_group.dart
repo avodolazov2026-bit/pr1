@@ -1,53 +1,72 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:geo_groups/geo_coordinate.dart';
 import 'package:geo_groups/group_invitation.dart';
+import 'package:geo_groups/group_repository.dart';
+
+/// Совпадает с флагом локального репозитория групп. RPC в этом режиме не вызывается.
+const _useLocalGroupRepository = bool.fromEnvironment(
+  'USE_LOCAL_GROUP_REPOSITORY',
+);
+
+/// Ошибка завершения группы на сервере. Локальная модель к этому моменту уже возвращена.
+class GroupRequestException implements Exception {
+  const GroupRequestException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
 
 enum MemberRole { organizer, participant }
 
 enum MembershipStatus { active, invited, left, removedByOrganizer }
 
-class DirectoryPerson {
-  const DirectoryPerson({required this.id, required this.name});
+/// Id аккаунта, для которого загружен текущий список групп.
+/// Пусто после выхода, пока новая сессия не запишет свой список.
+String? loadedAccountUserId;
 
-  final String id;
-  final String name;
-
-  @override
-  bool operator ==(Object other) => other is DirectoryPerson && other.id == id;
-
-  @override
-  int get hashCode => id.hashCode;
+String? _authSessionUserId() {
+  try {
+    if (!Supabase.instance.isInitialized) {
+      return null;
+    }
+    final id = Supabase.instance.client.auth.currentUser?.id;
+    if (id == null || id.isEmpty) {
+      return null;
+    }
+    return id;
+  } catch (_) {
+    return null;
+  }
 }
 
-const defaultDemoUserId = 'current-user';
+/// Подмена только в тестах. Боевой код читает auth.currentUser.
+String? Function() readSessionUserId = _authSessionUserId;
 
-const demoDirectory = <DirectoryPerson>[
-  DirectoryPerson(id: 'anna-smirnova', name: 'Анна Смирнова'),
-  DirectoryPerson(id: 'mikhail-ivanov', name: 'Михаил Иванов'),
-  DirectoryPerson(id: 'elena-kuznetsova', name: 'Елена Кузнецова'),
-  DirectoryPerson(id: 'dmitry-petrov', name: 'Дмитрий Петров'),
-  DirectoryPerson(id: 'olga-sokolova', name: 'Ольга Соколова'),
-];
+/// Сигнал смены UID. Сам по себе экран приглашений при входе не уничтожается.
+final sessionEpoch = ValueNotifier<int>(0);
 
-/// Все, между кем можно переключаться в режиме разработки.
-final List<DirectoryPerson> demoUsers = <DirectoryPerson>[
-  DirectoryPerson(id: defaultDemoUserId, name: 'Вы'),
-  ...demoDirectory,
-];
-
-/// Единый текущий демонстрационный пользователь.
-/// Только память процесса: при перезапуске снова [defaultDemoUserId].
-/// Список групп и приглашений при смене пользователя не копируется.
-String currentDemoUserId = defaultDemoUserId;
-
-DirectoryPerson get currentDemoUser {
-  for (final user in demoUsers) {
-    if (user.id == currentDemoUserId) {
-      return user;
-    }
+String? get sessionUserId {
+  final id = readSessionUserId();
+  if (id == null || id.isEmpty) {
+    return null;
   }
-  return demoUsers.first;
+  return id;
+}
+
+/// UID сессии. Пустая строка, если сессии нет.
+String get groupActorUserId => sessionUserId ?? '';
+
+/// Короткое имя для подписи, пока профиль не прочитан. Без сессии пусто.
+String get groupActorName => groupActorUserId.isEmpty ? '' : 'Вы';
+
+bool _sameUser(String id) {
+  final session = sessionUserId;
+  return id.isNotEmpty && session != null && id == session;
 }
 
 /// Участники новой группы. Создатель всегда активный организатор и встречается один раз.
@@ -104,7 +123,7 @@ class GroupMember {
   /// Расстояние только у активного участника. У приглашённого его нет.
   final int? distanceMeters;
 
-  bool get isCurrentUser => id == currentDemoUserId;
+  bool get isCurrentUser => _sameUser(id);
 }
 
 /// Логический статус группы по расписанию. Текст бейджа и цвета берутся отсюда.
@@ -153,7 +172,8 @@ class GeoGroup {
   /// Кто создал группу. Общий список групп не делится по пользователям.
   final String? createdByUserId;
 
-  bool get createdByCurrentUser => createdByUserId == currentDemoUserId;
+  bool get createdByCurrentUser =>
+      createdByUserId != null && _sameUser(createdByUserId!);
 
   bool get currentUserHasLeft => members.any(
     (member) => member.isCurrentUser && member.status == MembershipStatus.left,
@@ -213,6 +233,18 @@ class GeoGroup {
       ..addAll(members);
     _dropLocationsOfMissingMembers();
     return null;
+  }
+
+  /// Записывает название и срок, уже подтверждённые сервером.
+  /// Состав и приглашения не меняет.
+  void applyConfirmedDetails({
+    required String name,
+    required DateTime startsAt,
+    required DateTime? endsAt,
+  }) {
+    this.name = name;
+    this.startsAt = startsAt;
+    this.endsAt = endsAt;
   }
 
   /// Позиция участника или null, если её ещё нет.
@@ -387,16 +419,39 @@ enum InvitationAcceptResult {
 }
 
 class GroupsStore with ChangeNotifier {
-  GroupsStore._() {
-    groups.addAll(_demoGroups());
-    invitations.addAll(_demoInvitations());
-  }
+  GroupsStore._();
 
   static final GroupsStore instance = GroupsStore._();
 
   final List<GeoGroup> groups = <GeoGroup>[];
   final List<GroupInvitation> invitations = <GroupInvitation>[];
   int _sequence = 0;
+  int _loadGeneration = 0;
+  bool _groupsLoaded = false;
+
+  bool get groupsLoaded => _groupsLoaded;
+
+  /// Номер загрузки. Результат применяют, только если номер не сменился.
+  int beginLoad() {
+    _loadGeneration += 1;
+    return _loadGeneration;
+  }
+
+  bool isCurrentLoad(int generation) => generation == _loadGeneration;
+
+  /// Сбрасывает группы предыдущей сессии. Демо-выбор не трогает.
+  void clear() {
+    _loadGeneration += 1;
+    groups.clear();
+    invitations.clear();
+    loadedAccountUserId = null;
+    _groupsLoaded = false;
+    notifyListeners();
+  }
+
+  void noteGroupsLoaded() {
+    _groupsLoaded = true;
+  }
 
   String nextId(String prefix) {
     _sequence += 1;
@@ -440,6 +495,122 @@ class GroupsStore with ChangeNotifier {
     return true;
   }
 
+  /// Снимает локальную отметку завершения, поставленную оптимистичным [endGroup].
+  void restoreGroup(GeoGroup group) {
+    group.endedByOrganizer = false;
+    group.endedAt = null;
+    notifyListeners();
+  }
+
+  /// Перечитывает одну группу и её членства и записывает их в уже лежащую модель.
+  Future<void> reloadGroup(String groupId) async {
+    final groupRows = await Supabase.instance.client
+        .from('groups')
+        .select(
+          'id,name,creator_id,created_at,starts_at,ends_at,ended_at,ended_by_user_id',
+        )
+        .eq('id', groupId);
+    final membershipRows = await Supabase.instance.client
+        .from('memberships')
+        .select('group_id,user_id,role,status,display_name')
+        .eq('group_id', groupId);
+    final group = groupById(groupId);
+    final row = _firstRow(_asRowMaps(groupRows));
+    if (group == null || row == null) {
+      throw const GroupRequestException('Группа не найдена');
+    }
+    _applyServerGroup(group, row, _asRowMaps(membershipRows));
+    notifyListeners();
+  }
+
+  bool _supabaseIsInitialized() {
+  try {
+    return Supabase.instance.isInitialized;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Сначала завершает группу локально, затем вызывает public.end_group.
+  /// При ошибке RPC локальная отметка снимается и ошибка пробрасывается.
+  Future<bool> endGroupAsync(String groupId) async {
+    final group = groupById(groupId);
+    if (group == null || !endGroup(group)) {
+      return false;
+    }
+    notifyListeners();
+    if (_useLocalGroupRepository || !_supabaseIsInitialized()) {
+      return true;
+    }
+    try {
+      await Supabase.instance.client.rpc(
+        'end_group',
+        params: {'p_group_id': groupId},
+      );
+    } catch (error, stackTrace) {
+      _logGroupRpc(error, stackTrace);
+      restoreGroup(group);
+      throw GroupRequestException(_groupRpcMessage(error));
+    }
+    try {
+      await reloadGroup(groupId);
+    } catch (error, stackTrace) {
+      _logGroupRpc(error, stackTrace);
+      if (error is GroupRequestException) {
+        rethrow;
+      }
+      throw GroupRequestException(_groupRpcMessage(error));
+    }
+    return true;
+  }
+
+  /// Сначала помечает текущего участника вышедшим, затем вызывает public.leave_group.
+  /// При ошибке RPC прежний статус возвращается и ошибка пробрасывается.
+  Future<bool> leaveGroupAsync(String groupId) async {
+    final group = groupById(groupId);
+    if (group == null) {
+      return false;
+    }
+    GroupMember? member;
+    for (final candidate in group.members) {
+      if (candidate.isCurrentUser) {
+        member = candidate;
+        break;
+      }
+    }
+    if (member == null) {
+      return false;
+    }
+    final previous = member.status;
+    member.status = MembershipStatus.left;
+    notifyListeners();
+    if (_useLocalGroupRepository || !_supabaseIsInitialized()) {
+      return true;
+    }
+    try {
+      await SupabaseGroupRepository().leaveGroup(groupId);
+    } on GroupRequestException {
+      member.status = previous;
+      notifyListeners();
+      rethrow;
+    } catch (error, stackTrace) {
+      _logLeaveGroupFailure(error, stackTrace);
+      member.status = previous;
+      notifyListeners();
+      throw GroupRequestException(_leaveFailureMessage(error));
+    }
+    try {
+      await reloadGroup(groupId);
+    } catch (error, stackTrace) {
+      _logLeaveGroupFailure(error, stackTrace);
+      if (error is GroupRequestException) {
+        rethrow;
+      }
+      throw GroupRequestException(_leaveFailureMessage(error));
+    }
+    return true;
+  }
+
   /// Ожидающие приглашения пользователя в запланированные и активные группы.
   int pendingInvitationCountFor(String userId) {
     var count = 0;
@@ -460,7 +631,7 @@ class GroupsStore with ChangeNotifier {
     final result = invitations
         .where(
           (invitation) =>
-              invitation.inviteeId == currentDemoUserId &&
+              invitation.inviteeId == sessionUserId &&
               invitation.status == InvitationStatus.pending,
         )
         .toList();
@@ -517,7 +688,10 @@ class GroupsStore with ChangeNotifier {
       return QrInviteInspection(QrInviteClaimResult.inactive, group);
     }
 
-    final userId = currentDemoUserId;
+    final userId = sessionUserId;
+    if (userId == null) {
+      return const QrInviteInspection(QrInviteClaimResult.unavailable);
+    }
     final isOrganizer = group.members.any(
       (member) => member.id == userId && member.role == MemberRole.organizer,
     );
@@ -546,12 +720,15 @@ class GroupsStore with ChangeNotifier {
       return inspection.result;
     }
     final group = inspection.group!;
-    final userId = currentDemoUserId;
+    final userId = sessionUserId;
+    if (userId == null) {
+      return QrInviteClaimResult.unavailable;
+    }
     if (!group.members.any((member) => member.id == userId)) {
       group.members.add(
         GroupMember(
           id: userId,
-          name: currentDemoUser.name,
+          name: 'Вы',
           status: MembershipStatus.invited,
         ),
       );
@@ -562,7 +739,7 @@ class GroupsStore with ChangeNotifier {
         groupId: group.id,
         inviterName: group.organizerName,
         inviteeId: userId,
-        inviteeName: currentDemoUser.name,
+        inviteeName: 'Вы',
         source: InvitationSource.qrCode,
         status: InvitationStatus.pending,
         createdAt: DateTime.now(),
@@ -599,7 +776,7 @@ class GroupsStore with ChangeNotifier {
     GroupInvitation? invitation;
     for (final candidate in invitations) {
       if (candidate.groupId == group.id &&
-          candidate.inviteeId == currentDemoUserId &&
+          candidate.inviteeId == sessionUserId &&
           candidate.status == InvitationStatus.pending) {
         invitation = candidate;
         break;
@@ -982,45 +1159,6 @@ const _months = <String>[
   'декабря',
 ];
 
-DateTime _upcoming(int month, int day, int hour, int minute) {
-  final now = DateTime.now();
-  var date = DateTime(now.year, month, day, hour, minute);
-  if (!date.isAfter(now)) {
-    date = DateTime(now.year + 1, month, day, hour, minute);
-  }
-  return date;
-}
-
-GroupMember _currentUser({bool organizer = false}) {
-  return GroupMember(
-    id: defaultDemoUserId,
-    name: 'Вы',
-    role: organizer ? MemberRole.organizer : MemberRole.participant,
-    status: MembershipStatus.active,
-  );
-}
-
-GroupMember _activeMember({
-  required String id,
-  required String name,
-  required int distanceMeters,
-}) {
-  return GroupMember(
-    id: id,
-    name: name,
-    status: MembershipStatus.active,
-    distanceMeters: distanceMeters,
-  );
-}
-
-GroupMember _invitedCurrentUser() {
-  return GroupMember(
-    id: defaultDemoUserId,
-    name: 'Вы',
-    status: MembershipStatus.invited,
-  );
-}
-
 List<GroupMemberLocation> _memberLocationsFor(
   List<GroupMember> members,
   List<GroupMemberLocation> locations,
@@ -1048,224 +1186,146 @@ List<GroupMemberLocation> _memberLocationsFor(
   return copy;
 }
 
-List<GeoGroup> _demoGroups() {
-  final now = DateTime.now();
+List<Map<String, dynamic>> _asRowMaps(Object? rows) {
+  if (rows is! List) {
+    return const [];
+  }
   return [
-    GeoGroup(
-      id: 'picnic',
-      name: 'Пикник в парке',
-      createdAt: now.subtract(const Duration(days: 20)),
-      startsAt: now.subtract(const Duration(days: 20)),
-      endsAt: _upcoming(11, 15, 18, 0),
-      members: [
-        _activeMember(id: 'maria', name: 'Мария', distanceMeters: 120),
-        _activeMember(id: 'alexey', name: 'Алексей', distanceMeters: 340),
-        _activeMember(id: 'elena', name: 'Елена', distanceMeters: 680),
-        _currentUser(),
-      ],
-      memberLocations: [
-        GroupMemberLocation(
-          memberId: 'maria',
-          coordinate: GeoCoordinate(latitude: 55.7558, longitude: 37.6173),
-          updatedAt: now.subtract(const Duration(minutes: 4)),
-        ),
-        GroupMemberLocation(
-          memberId: 'alexey',
-          coordinate: GeoCoordinate(latitude: 55.7601, longitude: 37.6186),
-          updatedAt: now.subtract(const Duration(minutes: 7)),
-        ),
-        GroupMemberLocation(
-          memberId: 'elena',
-          coordinate: GeoCoordinate(latitude: 55.7490, longitude: 37.6050),
-          updatedAt: now.subtract(const Duration(minutes: 11)),
-        ),
-        GroupMemberLocation(
-          memberId: defaultDemoUserId,
-          coordinate: GeoCoordinate(latitude: 55.7539, longitude: 37.6208),
-          updatedAt: now.subtract(const Duration(minutes: 2)),
-        ),
-      ],
-    ),
-    GeoGroup(
-      id: 'concert',
-      name: 'Концерт',
-      createdAt: now.subtract(const Duration(days: 20)),
-      startsAt: now.subtract(const Duration(days: 20)),
-      endsAt: _upcoming(11, 16, 23, 30),
-      members: [
-        _activeMember(id: 'dmitry', name: 'Дмитрий', distanceMeters: 85),
-        _activeMember(id: 'olga', name: 'Ольга', distanceMeters: 210),
-        _currentUser(),
-      ],
-    ),
-    GeoGroup(
-      id: 'out-of-town',
-      name: 'Поездка за город',
-      createdAt: now.subtract(const Duration(days: 20)),
-      startsAt: now.subtract(const Duration(days: 20)),
-      endsAt: _upcoming(11, 17, 20, 0),
-      members: [
-        _activeMember(id: 'igor', name: 'Игорь', distanceMeters: 150),
-        _activeMember(id: 'anna', name: 'Анна', distanceMeters: 420),
-        _activeMember(id: 'sergey', name: 'Сергей', distanceMeters: 760),
-        _activeMember(id: 'victoria', name: 'Виктория', distanceMeters: 1100),
-        _currentUser(),
-      ],
-    ),
-    GeoGroup(
-      id: 'fountain',
-      name: 'Сборы у фонтана',
-      createdAt: now.subtract(const Duration(minutes: 30)),
-      startsAt: now.subtract(const Duration(minutes: 30)),
-      endsAt: now.add(const Duration(hours: 6)),
-      createdByUserId: defaultDemoUserId,
-      members: [
-        _activeMember(id: 'maria-fountain', name: 'Мария', distanceMeters: 90),
-        _currentUser(organizer: true),
-      ],
-    ),
-    GeoGroup(
-      id: 'evening-walk',
-      name: 'Вечерняя прогулка',
-      createdAt: now.subtract(const Duration(days: 3)),
-      startsAt: now.subtract(const Duration(days: 3)),
-      endsAt: now.add(const Duration(days: 2)),
-      createdByUserId: defaultDemoUserId,
-      members: [
-        _activeMember(id: 'alexey-walk', name: 'Алексей', distanceMeters: 250),
-        _activeMember(id: 'elena-walk', name: 'Елена', distanceMeters: 500),
-        GroupMember(
-          id: 'olga-sokolova',
-          name: 'Ольга Соколова',
-          status: MembershipStatus.invited,
-        ),
-        _currentUser(organizer: true),
-      ],
-    ),
-    GeoGroup(
-      id: 'cinema',
-      name: 'Кино',
-      createdAt: now.subtract(const Duration(days: 2)),
-      startsAt: now.subtract(const Duration(days: 2)),
-      endsAt: now.subtract(const Duration(hours: 3)),
-      createdByUserId: defaultDemoUserId,
-      members: [
-        _activeMember(id: 'dmitry-cinema', name: 'Дмитрий', distanceMeters: 40),
-        _currentUser(organizer: true),
-      ],
-    ),
-    GeoGroup(
-      id: 'friends-trip',
-      name: 'Поездка к друзьям',
-      createdAt: now.subtract(const Duration(days: 12)),
-      startsAt: now.subtract(const Duration(days: 12)),
-      endsAt: now.add(const Duration(days: 4)),
-      createdByUserId: defaultDemoUserId,
-      members: [
-        _activeMember(id: 'igor-trip', name: 'Игорь', distanceMeters: 180),
-        _activeMember(id: 'anna-trip', name: 'Анна', distanceMeters: 640),
-        _currentUser(organizer: true),
-      ],
-    ),
-    GeoGroup(
-      id: 'invite-ride',
-      name: 'Велопрогулка',
-      createdAt: now.subtract(const Duration(hours: 5)),
-      startsAt: now.subtract(const Duration(hours: 5)),
-      endsAt: now.add(const Duration(days: 5)),
-      members: [
-        GroupMember(
-          id: 'maria-kovaleva',
-          name: 'Мария Ковалёва',
-          role: MemberRole.organizer,
-          distanceMeters: 860,
-        ),
-        _activeMember(id: 'pavel-ride', name: 'Павел', distanceMeters: 240),
-        _invitedCurrentUser(),
-      ],
-    ),
-    GeoGroup(
-      id: 'invite-neighbors',
-      name: 'Соседи по району',
-      createdAt: now.subtract(const Duration(days: 1)),
-      startsAt: now.subtract(const Duration(days: 1)),
-      endsAt: null,
-      members: [
-        GroupMember(
-          id: 'igor-belov',
-          name: 'Игорь Белов',
-          role: MemberRole.organizer,
-          distanceMeters: 150,
-        ),
-        _invitedCurrentUser(),
-      ],
-    ),
-    GeoGroup(
-      id: 'invite-breakfast',
-      name: 'Вчерашний завтрак',
-      createdAt: now.subtract(const Duration(days: 2)),
-      startsAt: now.subtract(const Duration(days: 2)),
-      endsAt: now.subtract(const Duration(hours: 5)),
-      members: [
-        GroupMember(
-          id: 'elena-orlova',
-          name: 'Елена Орлова',
-          role: MemberRole.organizer,
-          distanceMeters: 40,
-        ),
-        _invitedCurrentUser(),
-      ],
-    ),
+    for (final row in rows)
+      if (row is Map) Map<String, dynamic>.from(row),
   ];
 }
 
-List<GroupInvitation> _demoInvitations() {
-  final now = DateTime.now();
-  final walkEndsAt = now.add(const Duration(days: 2));
-  final rideEndsAt = now.add(const Duration(days: 5));
-  return [
-    GroupInvitation(
-      id: 'invitation-olga-walk',
-      groupId: 'evening-walk',
-      inviterName: 'Вы',
-      inviteeId: 'olga-sokolova',
-      inviteeName: 'Ольга Соколова',
-      source: InvitationSource.demoList,
-      status: InvitationStatus.pending,
-      createdAt: now.subtract(const Duration(days: 3)),
-      expiresAt: walkEndsAt,
-    ),
-    GroupInvitation(
-      id: 'invitation-ride',
-      groupId: 'invite-ride',
-      inviterName: 'Мария Ковалёва',
-      inviteeId: defaultDemoUserId,
-      inviteeName: 'Вы',
-      source: InvitationSource.demoList,
-      status: InvitationStatus.pending,
-      createdAt: now.subtract(const Duration(hours: 1)),
-      expiresAt: rideEndsAt,
-    ),
-    GroupInvitation(
-      id: 'invitation-neighbors',
-      groupId: 'invite-neighbors',
-      inviterName: 'Игорь Белов',
-      inviteeId: defaultDemoUserId,
-      inviteeName: 'Вы',
-      source: InvitationSource.qrCode,
-      status: InvitationStatus.pending,
-      createdAt: now.subtract(const Duration(hours: 2)),
-    ),
-    GroupInvitation(
-      id: 'invitation-breakfast',
-      groupId: 'invite-breakfast',
-      inviterName: 'Елена Орлова',
-      inviteeId: defaultDemoUserId,
-      inviteeName: 'Вы',
-      source: InvitationSource.demoList,
-      status: InvitationStatus.pending,
-      createdAt: now.subtract(const Duration(days: 1)),
-      expiresAt: now.subtract(const Duration(hours: 5)),
-    ),
-  ];
+Map<String, dynamic>? _firstRow(List<Map<String, dynamic>> rows) {
+  if (rows.isEmpty) {
+    return null;
+  }
+  return rows.first;
+}
+
+void _applyServerGroup(
+  GeoGroup group,
+  Map<String, dynamic> row,
+  List<Map<String, dynamic>> memberships,
+) {
+  final name = row['name'];
+  if (name is String && name.trim().isNotEmpty) {
+    group.name = name.trim();
+  }
+  final startsAt = _serverDateTime(row['starts_at']);
+  if (startsAt != null) {
+    group.startsAt = startsAt;
+  }
+  group.endsAt = _serverDateTime(row['ends_at']);
+  group.endedAt = _serverDateTime(row['ended_at']);
+  group.endedByOrganizer = group.endedAt != null;
+  if (memberships.isEmpty) {
+    return;
+  }
+  final nextMembers = <GroupMember>[];
+  for (final membership in memberships) {
+    final id = membership['user_id'];
+    if (id is! String || id.isEmpty) {
+      continue;
+    }
+    GroupMember? previous;
+    for (final member in group.members) {
+      if (member.id == id) {
+        previous = member;
+        break;
+      }
+    }
+    final displayName = membership['display_name'];
+    nextMembers.add(
+      GroupMember(
+        id: id,
+        name: displayName is String && displayName.trim().isNotEmpty
+            ? displayName.trim()
+            : previous?.name ?? 'Участник',
+        avatarId: previous?.avatarId ?? defaultAvatarId,
+        role: membership['role'] == 'organizer'
+            ? MemberRole.organizer
+            : MemberRole.participant,
+        status: _serverMembershipStatus(membership['status']),
+        distanceMeters: previous?.distanceMeters,
+      ),
+    );
+  }
+  if (nextMembers.isEmpty) {
+    return;
+  }
+  group.members
+    ..clear()
+    ..addAll(nextMembers);
+  group._dropLocationsOfMissingMembers();
+}
+
+MembershipStatus _serverMembershipStatus(Object? value) {
+  return switch (value) {
+    'invited' => MembershipStatus.invited,
+    'left' => MembershipStatus.left,
+    'removed' || 'removed_by_organizer' => MembershipStatus.removedByOrganizer,
+    _ => MembershipStatus.active,
+  };
+}
+
+DateTime? _serverDateTime(Object? value) {
+  if (value is DateTime) {
+    return value;
+  }
+  if (value is String && value.isNotEmpty) {
+    return DateTime.tryParse(value);
+  }
+  return null;
+}
+
+void _logGroupRpc(Object error, StackTrace stackTrace) {
+  if (!kDebugMode) {
+    return;
+  }
+  if (error is PostgrestException) {
+    debugPrint(
+      'end_group failed: code=${error.code} message=${error.message}',
+    );
+    return;
+  }
+  debugPrint('end_group failed: ${error.runtimeType}: $error');
+  debugPrintStack(stackTrace: stackTrace);
+}
+
+String _groupRpcMessage(Object error) {
+  if (error is PostgrestException && error.message.trim().isNotEmpty) {
+    return error.message.trim();
+  }
+  return 'Не удалось завершить группу. Попробуйте ещё раз.';
+}
+
+void _logLeaveGroupFailure(Object error, StackTrace stackTrace) {
+  if (!kDebugMode) {
+    return;
+  }
+  if (error is PostgrestException) {
+    debugPrint(
+      'leave_group failed: code=${error.code} message=${error.message}',
+    );
+    return;
+  }
+  if (error is AuthException) {
+    debugPrint(
+      'leave_group failed: code=${error.code} message=${error.message}',
+    );
+    return;
+  }
+  debugPrint('leave_group failed: ${error.runtimeType}: $error');
+  debugPrintStack(stackTrace: stackTrace);
+}
+
+String _leaveFailureMessage(Object error) {
+  if (error is PostgrestException) {
+    return error.message;
+  }
+  if (error is AuthException) {
+    return error.message;
+  }
+  return error.toString();
 }

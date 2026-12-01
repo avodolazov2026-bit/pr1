@@ -2,14 +2,18 @@ import 'package:flutter/material.dart';
 
 import 'package:geo_groups/geo_group.dart';
 import 'package:geo_groups/group_invitation_repository.dart';
+import 'package:geo_groups/group_repository.dart';
 import 'package:geo_groups/group_schedule_form.dart';
 import 'package:geo_groups/invite_source_sheet.dart';
 import 'package:geo_groups/user_profile.dart';
 
 class EditGroupScreen extends StatefulWidget {
-  const EditGroupScreen({super.key, required this.group});
+  const EditGroupScreen({super.key, required this.group, this.groups});
 
   final GeoGroup group;
+
+  /// Подтверждение названия и срока. По умолчанию — репозиторий приложения.
+  final GroupReadRepository? groups;
 
   @override
   State<EditGroupScreen> createState() => _EditGroupScreenState();
@@ -19,7 +23,6 @@ class _MemberDraft {
   _MemberDraft({
     required this.id,
     required this.name,
-    required this.originalStatus,
     required this.status,
     this.role = MemberRole.participant,
     this.distanceMeters,
@@ -28,14 +31,14 @@ class _MemberDraft {
 
   final String id;
   final String name;
-  final MembershipStatus originalStatus;
   MembershipStatus status;
   final MemberRole role;
   final int? distanceMeters;
   final GroupMember? persisted;
 
   bool get isOrganizer =>
-      role == MemberRole.organizer || id == currentDemoUserId;
+      role == MemberRole.organizer ||
+      (sessionUserId != null && id == sessionUserId);
 }
 
 class _EditGroupScreenState extends State<EditGroupScreen> {
@@ -49,6 +52,7 @@ class _EditGroupScreenState extends State<EditGroupScreen> {
   TimeOfDay? _time;
   late bool _indefinite;
   String? _extraError;
+  var _saving = false;
 
   @override
   void initState() {
@@ -71,7 +75,6 @@ class _EditGroupScreenState extends State<EditGroupScreen> {
         _MemberDraft(
           id: member.id,
           name: member.name,
-          originalStatus: member.status,
           status: member.status,
           role: member.role,
           distanceMeters: member.distanceMeters,
@@ -109,16 +112,15 @@ class _EditGroupScreenState extends State<EditGroupScreen> {
   DateTime get _nextStartsAt => _startsAt ?? widget.group.startsAt;
 
   GroupFormIssue? _formIssue() {
-    final endsAt = _hidesEnd ? null : _endsAt;
+    final endsAt = _submittedEndsAt;
     return groupFormIssue(
       name: _nameController.text,
       originalStartsAt: widget.group.startsAt,
-      nextStartsAt: _nextStartsAt,
+      nextStartsAt: _submittedStartsAt,
       originalEndsAt: widget.group.endsAt,
       nextEndsAt: endsAt,
       upcoming: _canChangeStart,
       endOmitted: !_hidesEnd && endsAt == null,
-      extraError: _extraError,
     );
   }
 
@@ -212,47 +214,6 @@ class _EditGroupScreenState extends State<EditGroupScreen> {
     });
   }
 
-  Future<void> _confirmExclude(_MemberDraft member) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) {
-        final errorColor = Theme.of(dialogContext).colorScheme.error;
-        return AlertDialog(
-          title: const Text('Исключить участника?'),
-          content: const Text(
-            'Участник перестанет видеть геолокацию группы, а другие участники перестанут видеть его геолокацию.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Отмена'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              style: TextButton.styleFrom(foregroundColor: errorColor),
-              child: const Text('Исключить'),
-            ),
-          ],
-        );
-      },
-    );
-    if (confirmed != true || !mounted) {
-      return;
-    }
-    setState(() => member.status = MembershipStatus.removedByOrganizer);
-  }
-
-  void _removeInvite(_MemberDraft member) {
-    setState(() {
-      if (member.persisted == null ||
-          member.originalStatus == MembershipStatus.invited) {
-        _members.remove(member);
-        return;
-      }
-      member.status = member.originalStatus;
-    });
-  }
-
   Future<void> _invitePeople() {
     return showGroupInviteOptions(
       context: context,
@@ -261,47 +222,75 @@ class _EditGroupScreenState extends State<EditGroupScreen> {
     );
   }
 
-  List<GroupMember> _membersToSave() {
-    return [
-      for (final member in _members)
-        if (member.persisted != null)
-          member.persisted!
-        else
-          GroupMember(
-            id: member.id,
-            name: member.name,
-            role: member.role,
-            status: member.status,
-          ),
-    ];
+  /// Начало активной группы отправляется как есть: форма хранит его по минутам.
+  DateTime get _submittedStartsAt =>
+      _canChangeStart ? _nextStartsAt : widget.group.startsAt;
+
+  /// Неизменённый срок отправляется в исходной точности.
+  DateTime? get _submittedEndsAt {
+    if (_hidesEnd) {
+      return null;
+    }
+    final next = _endsAt;
+    final original = widget.group.endsAt?.toLocal();
+    if (next == null || original == null) {
+      return next;
+    }
+    final sameMinute =
+        original.year == next.year &&
+        original.month == next.month &&
+        original.day == next.day &&
+        original.hour == next.hour &&
+        original.minute == next.minute;
+    return sameMinute ? widget.group.endsAt : next;
   }
 
-  void _save() {
-    if (_formIssue() != null) {
+  bool get _sameSession {
+    return sessionUserId == _startedAs && sessionEpoch.value == _generation;
+  }
+
+  String? _startedAs;
+  var _generation = 0;
+
+  Future<void> _save() async {
+    if (_saving || _formIssue() != null) {
       return;
     }
-
-    final startsAt = _nextStartsAt;
-    final endsAt = _hidesEnd ? null : _endsAt;
-    for (final member in _members) {
-      member.persisted?.status = member.status;
-    }
-    final error = widget.group.updateDetails(
-      name: _nameController.text.trim(),
-      startsAt: startsAt,
-      endsAt: endsAt,
-      members: _membersToSave(),
-    );
-    if (error != null) {
-      for (final member in _members) {
-        member.persisted?.status = member.originalStatus;
+    _startedAs = sessionUserId;
+    _generation = sessionEpoch.value;
+    final groups = widget.groups ?? defaultGroupRepository();
+    setState(() {
+      _saving = true;
+      _extraError = null;
+    });
+    var confirmed = false;
+    try {
+      final saved = await groups.updateGroupDetails(
+        groupId: widget.group.id,
+        name: _nameController.text.trim(),
+        startsAt: _submittedStartsAt,
+        endsAt: _submittedEndsAt,
+      );
+      if (!mounted || !_sameSession) {
+        return;
       }
-      setState(() => _extraError = error);
-      return;
+      widget.group.applyConfirmedDetails(
+        name: saved.name,
+        startsAt: saved.startsAt,
+        endsAt: saved.endsAt,
+      );
+      confirmed = true;
+      Navigator.of(context).pop(true);
+    } on GroupRequestException catch (error) {
+      if (!mounted || !_sameSession) {
+        return;
+      }
+      setState(() => _extraError = error.message);
+    } finally {
+      if (mounted && !confirmed) {
+        setState(() => _saving = false);
+      }
     }
-
-    GroupsStore.instance.syncInvitations(widget.group);
-    Navigator.of(context).pop(true);
   }
 
   @override
@@ -321,7 +310,7 @@ class _EditGroupScreenState extends State<EditGroupScreen> {
         break;
       }
     }
-    final organizerName = organizer?.name ?? currentDemoUser.name;
+    final organizerName = organizer?.name ?? groupActorName;
     final organizerMember = organizer?.persisted;
     final activeMembers = _members.where(
       (member) =>
@@ -471,11 +460,7 @@ class _EditGroupScreenState extends State<EditGroupScreen> {
                     color: colorScheme.onSurfaceVariant,
                   ),
                 ),
-                trailing: IconButton(
-                  tooltip: 'Исключить',
-                  onPressed: () => _confirmExclude(member),
-                  icon: const Icon(Icons.person_remove_outlined),
-                ),
+                trailing: null,
               ),
             if (invited.isNotEmpty) ...[
               const SizedBox(height: 16),
@@ -497,11 +482,7 @@ class _EditGroupScreenState extends State<EditGroupScreen> {
                       color: colorScheme.onSurfaceVariant,
                     ),
                   ),
-                  trailing: IconButton(
-                    tooltip: 'Удалить приглашение',
-                    onPressed: () => _removeInvite(member),
-                    icon: const Icon(Icons.close),
-                  ),
+                  trailing: null,
                 ),
             ],
             const SizedBox(height: 12),
@@ -521,12 +502,18 @@ class _EditGroupScreenState extends State<EditGroupScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               FilledButton(
-                onPressed: issue == null ? _save : null,
-                child: const Text('Сохранить изменения'),
+                onPressed: issue == null && !_saving ? _save : null,
+                child: _saving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Text('Сохранить изменения'),
               ),
-              if (issue != null) ...[
+              if (_extraError != null) ...[
                 const SizedBox(height: 8),
-                ScheduleIssueText(issue.message, small: true),
+                ScheduleIssueText(_extraError!),
               ],
             ],
           ),

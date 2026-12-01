@@ -62,17 +62,64 @@ class _SupabaseStartupApp extends StatefulWidget {
 
 class _SupabaseStartupAppState extends State<_SupabaseStartupApp> {
   late final ServiceAvailabilityController _availability;
+  late final AccountGroupLoader _groups;
+  StreamSubscription<AuthState>? _authSubscription;
+  String? _observedSessionId;
 
   @override
   void initState() {
     super.initState();
+    _groups = AccountGroupLoader(
+      readUserId: () => Supabase.instance.client.auth.currentUser?.id,
+      loadGroups: () => groupRepositoryFor(SupabaseStartup.ready).loadMyGroups(),
+    );
     _availability = ServiceAvailabilityController(check: _openWhenReachable);
   }
 
   @override
   void dispose() {
+    _authSubscription?.cancel();
     _availability.dispose();
     super.dispose();
+  }
+
+  void _listenToAuth() {
+    if (_authSubscription != null) {
+      return;
+    }
+    _authSubscription = Supabase.instance.client.auth.onAuthStateChange.listen(
+      (state) {
+        final next = state.session?.user.id;
+        if (next != _observedSessionId) {
+          _observedSessionId = next;
+          sessionEpoch.value++;
+        }
+        switch (state.event) {
+          case AuthChangeEvent.signedOut:
+            _groups.signOut();
+            break;
+          case AuthChangeEvent.signedIn:
+          case AuthChangeEvent.tokenRefreshed:
+            _reloadGroups();
+            break;
+          case AuthChangeEvent.initialSession:
+            break;
+          default:
+            break;
+        }
+      },
+    );
+  }
+
+  Future<void> _reloadGroups() async {
+    try {
+      await _groups.loadCurrent();
+    } catch (error, stack) {
+      if (kDebugMode) {
+        debugPrint('loadMyGroups failed: ${error.runtimeType}');
+        debugPrintStack(stackTrace: stack);
+      }
+    }
   }
 
   Future<bool> _openWhenReachable() async {
@@ -94,10 +141,9 @@ class _SupabaseStartupAppState extends State<_SupabaseStartupApp> {
     if (!reachable) {
       return false;
     }
+    _listenToAuth();
     try {
-      final userId = Supabase.instance.client.auth.currentUser?.id;
-      final groups = await groupRepositoryFor(result).loadMyGroups();
-      publishLoadedGroups(result, groups, currentUserId: userId);
+      await _groups.loadCurrent();
     } catch (error, stack) {
       if (isConnectivityFailure(error)) {
         return false;
@@ -114,7 +160,10 @@ class _SupabaseStartupAppState extends State<_SupabaseStartupApp> {
   Widget build(BuildContext context) {
     return ServiceAvailabilityShell(
       controller: _availability,
-      child: MyApp(locations: locationRepositoryFor(SupabaseStartup.ready)),
+      child: MyApp(
+        locations: locationRepositoryFor(SupabaseStartup.ready),
+        reloadGroups: _groups.loadCurrent,
+      ),
     );
   }
 }
@@ -125,11 +174,16 @@ class MyApp extends StatefulWidget {
     this.inviteLinks,
     this.invitations,
     this.locations = const LocalLocationRepository(),
+    this.reloadGroups,
   });
 
   final InviteLinkSource? inviteLinks;
   final GroupInvitationRepository? invitations;
   final LocationRepository locations;
+
+  /// Повторная загрузка групп текущей сессии. В рабочем приложении это
+  /// [AccountGroupLoader.loadCurrent].
+  final Future<bool> Function()? reloadGroups;
 
   @override
   State<MyApp> createState() => _MyAppState();
@@ -256,6 +310,7 @@ class _MyAppState extends State<MyApp> {
       themeMode: ThemeMode.system,
       home: HomeScreen(
         invitations: widget.invitations ?? defaultGroupInvitationRepository(),
+        reloadGroups: widget.reloadGroups,
       ),
       builder: (context, child) {
         return LocationRepositoryScope(
@@ -268,9 +323,10 @@ class _MyAppState extends State<MyApp> {
 }
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, this.invitations});
+  const HomeScreen({super.key, this.invitations, this.reloadGroups});
 
   final GroupInvitationRepository? invitations;
+  final Future<bool> Function()? reloadGroups;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -313,31 +369,6 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _switchDemoUser() async {
-    final selectedId = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      builder: (context) =>
-          _DemoUserSheet(users: demoUsers, currentUserId: currentDemoUserId),
-    );
-    if (selectedId == null || selectedId == currentDemoUserId || !mounted) {
-      return;
-    }
-
-    setState(() {
-      currentDemoUserId = selectedId;
-    });
-    final selected = currentDemoUser;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Выбран пользователь: ${selected.name}')),
-    );
-  }
-
   Future<void> _openScreen(Widget screen) async {
     await Navigator.of(context)
         .push(MaterialPageRoute<void>(builder: (context) => screen));
@@ -369,18 +400,17 @@ class _HomeScreenState extends State<HomeScreen> {
         actions: [
           IconButton(
             tooltip: 'Мой профиль',
-            onPressed: () {
-              final user = currentDemoUser;
-              _openScreen(
-                ProfileScreen(userId: user.id, fallbackName: user.name),
-              );
-            },
+            onPressed: groupActorUserId.isEmpty
+                ? null
+                : () {
+                    _openScreen(
+                      ProfileScreen(
+                        userId: groupActorUserId,
+                        fallbackName: groupActorName,
+                      ),
+                    );
+                  },
             icon: const Icon(Icons.account_circle_outlined),
-          ),
-          IconButton(
-            tooltip: 'Демонстрационный пользователь',
-            onPressed: _switchDemoUser,
-            icon: const Icon(Icons.switch_account_outlined),
           ),
         ],
       ),
@@ -435,14 +465,18 @@ class _HomeScreenState extends State<HomeScreen> {
                           InvitationsScreen(
                             invitations: widget.invitations,
                             onInvitationsChanged: _refreshUnseen,
+                            reloadGroups: widget.reloadGroups,
                           ),
                         ),
                         child: _JoinInvitationLabel(
                           count:
                               _serverUnseen ??
-                              GroupsStore.instance.pendingInvitationCountFor(
-                                currentDemoUserId,
-                              ),
+                              (sessionUserId == null
+                                  ? 0
+                                  : GroupsStore.instance
+                                        .pendingInvitationCountFor(
+                                          sessionUserId!,
+                                        )),
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -503,51 +537,6 @@ class _JoinInvitationLabel extends StatelessWidget {
             ),
           ),
       ],
-    );
-  }
-}
-
-class _DemoUserSheet extends StatelessWidget {
-  const _DemoUserSheet({required this.users, required this.currentUserId});
-
-  final List<DirectoryPerson> users;
-  final String currentUserId;
-
-  @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-    final colorScheme = Theme.of(context).colorScheme;
-
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text('Демонстрационный пользователь', style: textTheme.titleLarge),
-          const SizedBox(height: 8),
-          Text(
-            'Режим разработки. Данные групп и приглашений общие для всех демонстрационных пользователей.',
-            style: textTheme.bodyMedium?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(height: 12),
-          for (final user in users)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: CircleAvatar(child: Text(memberInitials(user.name))),
-              title: Text(user.name),
-              subtitle: user.id == currentUserId
-                  ? const Text('Текущий пользователь')
-                  : null,
-              trailing: user.id == currentUserId
-                  ? Icon(Icons.check, color: colorScheme.primary)
-                  : null,
-              onTap: () => Navigator.of(context).pop(user.id),
-            ),
-        ],
-      ),
     );
   }
 }

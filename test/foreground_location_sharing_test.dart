@@ -39,7 +39,7 @@ void main() {
     expect(sharing.calls.single.sample.coordinate.longitude, 37.62);
   });
 
-  test('paused and inactive cancel the stream', () async {
+  test('paused, inactive and hidden keep sending', () async {
     final device = _Device();
     final sharing = _RecordingSharing();
     final runtime = _runtime(
@@ -53,18 +53,41 @@ void main() {
     await runtime.settle();
     runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
     device.emit(_fix(start));
-    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
     await runtime.settle();
     runtime.didChangeAppLifecycleState(AppLifecycleState.inactive);
     device.emit(_fix(start.add(const Duration(seconds: 5))));
     await runtime.settle();
+    runtime.didChangeAppLifecycleState(AppLifecycleState.hidden);
+    device.emit(_fix(start.add(const Duration(seconds: 10))));
+    await runtime.settle();
 
-    expect(device.watches, 2);
-    expect(device.cancels, 2);
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+    expect(sharing.calls, hasLength(3));
+  });
+
+  test('detached stops the stream and a later fix is ignored', () async {
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    runtime.didChangeAppLifecycleState(AppLifecycleState.detached);
+    device.emit(_fix(start));
+    await runtime.settle();
+
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
     expect(sharing.calls, isEmpty);
   });
 
-  test('returning to resumed starts the stream again', () async {
+  test('returning to resumed keeps the same stream', () async {
     final device = _Device();
     final sharing = _RecordingSharing();
     final runtime = _runtime(
@@ -82,7 +105,10 @@ void main() {
     device.emit(_fix(start));
     await runtime.settle();
 
-    expect(device.watches, 2);
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+    expect(device.requests, 0);
+    expect(device.checks, 2);
     expect(sharing.calls, hasLength(1));
   });
 
@@ -389,7 +415,7 @@ void main() {
 
     runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
     await runtime.settle();
-    runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
+    runtime.didChangeAppLifecycleState(AppLifecycleState.detached);
     runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
     await runtime.settle();
 
@@ -418,7 +444,7 @@ void main() {
 
     runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
     await runtime.settle();
-    runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
+    runtime.didChangeAppLifecycleState(AppLifecycleState.detached);
     runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
     await runtime.settle();
 
@@ -469,6 +495,1123 @@ void main() {
 
     expect(device.requests, 1);
     expect(device.watches, 1);
+    runtime.dispose();
+  });
+
+  test('while-in-use asks once for a background upgrade and still starts', () async {
+    final device = _Device(
+      permission: LocationAccess.whileInUse,
+      afterRequest: LocationAccess.whileInUse,
+    );
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.emit(_fix(start));
+    await runtime.settle();
+
+    expect(device.requests, 1);
+    expect(device.watches, 1);
+    expect(sharing.calls, hasLength(1));
+    runtime.dispose();
+  });
+
+  test('resume, pause and resume keep a single subscription', () async {
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [
+        _group(id: 'one', at: start),
+        _group(id: 'two', at: start),
+      ],
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
+    await runtime.settle();
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.emit(_fix(start));
+    await runtime.settle();
+
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+    expect(device.requests, 0);
+    expect(device.checks, 2);
+    expect(sharing.calls, hasLength(1));
+    expect(sharing.calls.single.groupIds, ['one', 'two']);
+    runtime.dispose();
+  });
+
+  test('paused loss of every target stops the current stream', () async {
+    final groups = [_active(start)];
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: groups,
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    groups.clear();
+    runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
+    await runtime.settle();
+    device.emit(_fix(start));
+    await runtime.settle();
+
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(sharing.calls, isEmpty);
+    runtime.dispose();
+  });
+
+  test('a denied background upgrade keeps while-in-use after a fresh check', () async {
+    final device = _Device(
+      permission: LocationAccess.whileInUse,
+      afterRequest: LocationAccess.denied,
+      statusAfterRequest: LocationAccess.whileInUse,
+    );
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.emit(_fix(start));
+    await runtime.settle();
+
+    expect(device.requests, 1);
+    expect(device.checks, 2);
+    expect(device.watches, 1);
+    expect(sharing.calls, hasLength(1));
+    runtime.dispose();
+  });
+
+  test('a denied background upgrade stops when the fresh check is denied', () async {
+    final device = _Device(
+      permission: LocationAccess.whileInUse,
+      afterRequest: LocationAccess.denied,
+    );
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.emit(_fix(start));
+    await runtime.settle();
+
+    expect(device.requests, 1);
+    expect(device.checks, 2);
+    expect(device.watches, 0);
+    expect(sharing.calls, isEmpty);
+    runtime.dispose();
+  });
+
+  test('a failed permission check after an upgrade does not assume while-in-use', () async {
+    final device = _Device(
+      permission: LocationAccess.whileInUse,
+      afterRequest: LocationAccess.denied,
+      statusAfterRequest: LocationAccess.whileInUse,
+      throwOnCheck: 2,
+    );
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.emit(_fix(start));
+    await runtime.settle();
+
+    expect(device.requests, 1);
+    expect(device.checks, 2);
+    expect(device.watches, 0);
+    expect(sharing.calls, isEmpty);
+    runtime.dispose();
+  });
+
+  test('resume with a revoked permission stops the open stream', () async {
+    final device = _Device();
+    final shareGate = Completer<void>();
+    final sharing = _RecordingSharing(gate: shareGate);
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.emit(_fix(start));
+    await Future<void>.delayed(Duration.zero);
+    expect(sharing.calls, hasLength(1));
+
+    device.permission = LocationAccess.denied;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    shareGate.complete();
+    await runtime.settle();
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+    await runtime.settle();
+
+    expect(device.requests, 0);
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(sharing.calls, hasLength(1));
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+
+    expect(device.requests, 0);
+    expect(device.watches, 1);
+    runtime.dispose();
+  });
+
+  test('a stale permission check does not reopen a stopped stream', () async {
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    final gate = Completer<void>();
+    device.checkGate = gate;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    expect(device.checks, 2);
+    expect(device.watches, 1);
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.detached);
+    device.permission = LocationAccess.granted;
+    gate.complete();
+    await runtime.settle();
+    device.emit(_fix(start));
+    await runtime.settle();
+
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(device.requests, 0);
+    expect(sharing.calls, isEmpty);
+    runtime.dispose();
+  });
+
+  test('a fix during a resume check does not start a send', () async {
+    final device = _Device();
+    final shareGate = Completer<void>();
+    final sharing = _RecordingSharing(gate: shareGate);
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.emit(_fix(start));
+    await Future<void>.delayed(Duration.zero);
+    expect(sharing.calls, hasLength(1));
+
+    final gate = Completer<void>();
+    device.checkGate = gate;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+
+    expect(device.checks, 2);
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+    expect(sharing.calls, hasLength(1));
+
+    shareGate.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(sharing.calls, hasLength(1));
+    expect(device.watches, 1);
+
+    gate.complete();
+    await runtime.settle();
+    device.emit(_fix(start.add(const Duration(seconds: 10))));
+    await runtime.settle();
+
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+    expect(sharing.calls, hasLength(2));
+    runtime.dispose();
+  });
+
+  test('a confirmed resume check keeps the subscription and sends later fixes', () async {
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    final gate = Completer<void>();
+    device.checkGate = gate;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start));
+
+    expect(device.checks, 2);
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+    expect(sharing.calls, isEmpty);
+
+    gate.complete();
+    await runtime.settle();
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+    await runtime.settle();
+    device.emit(_fix(start.add(const Duration(seconds: 10))));
+    await runtime.settle();
+
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+    expect(device.requests, 0);
+    expect(sharing.calls, hasLength(2));
+    runtime.dispose();
+  });
+
+  test('a revoked permission after resume sends nothing and stops the stream', () async {
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    final gate = Completer<void>();
+    device.checkGate = gate;
+    device.permission = LocationAccess.denied;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start));
+
+    expect(device.checks, 2);
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+    expect(sharing.calls, isEmpty);
+
+    gate.complete();
+    await runtime.settle();
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+    await runtime.settle();
+
+    expect(device.requests, 0);
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(sharing.calls, isEmpty);
+    runtime.dispose();
+  });
+
+  test('a disabled location service after resume stops the stream', () async {
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    final gate = Completer<void>();
+    device.serviceGate = gate;
+    device.servicesEnabled = false;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start));
+
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+    expect(sharing.calls, isEmpty);
+
+    gate.complete();
+    await runtime.settle();
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+    await runtime.settle();
+
+    expect(device.checks, 1);
+    expect(device.requests, 0);
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(sharing.calls, isEmpty);
+    runtime.dispose();
+  });
+
+  test('a location service error after resume does not leave sending allowed', () async {
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    final gate = Completer<void>();
+    device.serviceGate = gate;
+    device.serviceError = StateError('location service unavailable');
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start));
+
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+    expect(sharing.calls, isEmpty);
+
+    gate.complete();
+    await runtime.settle();
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+    await runtime.settle();
+
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(device.requests, 0);
+    expect(sharing.calls, isEmpty);
+    runtime.dispose();
+  });
+
+  test('a fresh background check resumes sending after a stale success', () async {
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+    final resumedCheck = Completer<void>();
+    final backgroundCheck = Completer<void>();
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.checkGate = resumedCheck;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start));
+
+    expect(device.checks, 2);
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+    expect(sharing.calls, isEmpty);
+
+    device.checkGate = backgroundCheck;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
+    resumedCheck.complete();
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+
+    expect(device.checks, 3);
+    expect(device.requests, 0);
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+    expect(sharing.calls, isEmpty);
+
+    backgroundCheck.complete();
+    await runtime.settle();
+    device.emit(_fix(start.add(const Duration(seconds: 10))));
+    await runtime.settle();
+
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+    expect(device.requests, 0);
+    expect(sharing.calls, hasLength(1));
+    runtime.dispose();
+  });
+
+  test('a stale resume check does not resume sending after sharing stops', () async {
+    final groups = [_active(start)];
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: groups,
+      now: start,
+    );
+
+    runtime.start();
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    final gate = Completer<void>();
+    device.checkGate = gate;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start));
+    expect(sharing.calls, isEmpty);
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+
+    groups.clear();
+    runtime.onSharingTargetsChanged();
+    device.permission = LocationAccess.granted;
+    gate.complete();
+    await runtime.settle();
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+    await runtime.settle();
+
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(device.requests, 0);
+    expect(sharing.calls, isEmpty);
+    runtime.dispose();
+  });
+
+  test('losing the last group cancels the stream before the permission check ends', () async {
+    final groups = [_active(start)];
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: groups,
+      now: start,
+    );
+    final gate = Completer<void>();
+
+    runtime.start();
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.checkGate = gate;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    expect(device.watches, 1);
+    expect(device.cancels, 0);
+
+    groups.clear();
+    runtime.onSharingTargetsChanged();
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+
+    expect(device.cancels, 1);
+    expect(device.watches, 1);
+    expect(sharing.calls, isEmpty);
+
+    gate.complete();
+    await Future<void>.delayed(Duration.zero);
+    await runtime.settle();
+    device.emit(_fix(start.add(const Duration(seconds: 10))));
+    await runtime.settle();
+
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(device.requests, 0);
+    expect(sharing.calls, isEmpty);
+    runtime.dispose();
+  });
+
+  testWidgets(
+    'the last group boundary cancels the stream before the permission check ends',
+    (tester) async {
+      final device = _Device();
+      final sharing = _RecordingSharing();
+      final moment = start;
+      var elapsed = Duration.zero;
+      final runtime = _runtime(
+        device: device,
+        sharing: sharing,
+        groups: [
+          _active(moment, endsAt: moment.add(const Duration(minutes: 2))),
+        ],
+        now: () => moment.add(elapsed),
+      );
+      final gate = Completer<void>();
+
+      runtime.start();
+      runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      await runtime.settle();
+      device.checkGate = gate;
+      runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(device.watches, 1);
+      expect(device.cancels, 0);
+
+      elapsed = const Duration(minutes: 2);
+      await tester.pump(const Duration(minutes: 2));
+      device.emit(_fix(moment.add(elapsed)));
+
+      expect(device.cancels, 1);
+      expect(device.watches, 1);
+      expect(sharing.calls, isEmpty);
+
+      gate.complete();
+      await tester.pump();
+      await runtime.settle();
+      device.emit(_fix(moment.add(const Duration(minutes: 3))));
+      await tester.pump();
+
+      expect(device.watches, 1);
+      expect(device.cancels, 1);
+      expect(sharing.calls, isEmpty);
+      runtime.dispose();
+    },
+  );
+
+  test('another active group keeps the stream after one group is removed', () async {
+    final groups = [
+      _group(id: 'one', at: start),
+      _group(id: 'two', at: start),
+    ];
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: groups,
+      now: start,
+    );
+    final gate = Completer<void>();
+
+    runtime.start();
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.checkGate = gate;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+
+    groups.removeAt(0);
+    runtime.onSharingTargetsChanged();
+    device.emit(_fix(start));
+
+    expect(device.cancels, 0);
+    expect(device.watches, 1);
+    expect(sharing.calls, isEmpty);
+
+    final pending = runtime.settle();
+    gate.complete();
+    await pending;
+    await Future<void>.delayed(Duration.zero);
+    await runtime.settle();
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+    await runtime.settle();
+
+    expect(device.cancels, 0);
+    expect(device.watches, 1);
+    expect(device.requests, 0);
+    expect(sharing.calls, hasLength(1));
+    expect(sharing.calls.single.groupIds, ['two']);
+    runtime.dispose();
+  });
+
+  testWidgets(
+    'another active group keeps the stream when one group reaches its boundary',
+    (tester) async {
+      final device = _Device();
+      final sharing = _RecordingSharing();
+      final moment = start;
+      var elapsed = Duration.zero;
+      final runtime = _runtime(
+        device: device,
+        sharing: sharing,
+        groups: [
+          _group(
+            id: 'ending',
+            at: moment,
+            endsAt: moment.add(const Duration(minutes: 1)),
+          ),
+          _group(
+            id: 'staying',
+            at: moment,
+            endsAt: moment.add(const Duration(hours: 2)),
+          ),
+        ],
+        now: () => moment.add(elapsed),
+      );
+      final gate = Completer<void>();
+
+      runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      await runtime.settle();
+      device.checkGate = gate;
+      runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+
+      elapsed = const Duration(minutes: 1);
+      await tester.pump(const Duration(minutes: 1));
+
+      expect(device.cancels, 0);
+      expect(device.watches, 1);
+
+      gate.complete();
+      await tester.pump();
+      await runtime.settle();
+      device.emit(_fix(moment.add(elapsed)));
+      await tester.pump();
+
+      expect(device.cancels, 0);
+      expect(device.watches, 1);
+      expect(sharing.calls, hasLength(1));
+      runtime.dispose();
+    },
+  );
+
+  testWidgets(
+    'an earlier group end cancels the stream while the permission check is open',
+    (tester) async {
+      final device = _Device();
+      final sharing = _RecordingSharing();
+      final moment = start;
+      var elapsed = Duration.zero;
+      final group = _active(
+        moment,
+        endsAt: moment.add(const Duration(minutes: 30)),
+      );
+      final runtime = _runtime(
+        device: device,
+        sharing: sharing,
+        groups: [group],
+        now: () => moment.add(elapsed),
+      );
+      final gate = Completer<void>();
+
+      runtime.start();
+      runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      await runtime.settle();
+      device.checkGate = gate;
+      runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(device.watches, 1);
+      expect(device.cancels, 0);
+
+      group.endsAt = moment.add(const Duration(minutes: 2));
+      runtime.onSharingTargetsChanged();
+      expect(device.cancels, 0);
+
+      elapsed = const Duration(minutes: 2);
+      await tester.pump(const Duration(minutes: 2));
+      device.emit(_fix(moment.add(elapsed)));
+
+      expect(device.cancels, 1);
+      expect(device.watches, 1);
+      expect(sharing.calls, isEmpty);
+
+      gate.complete();
+      await tester.pump();
+      await runtime.settle();
+      device.emit(_fix(moment.add(const Duration(minutes: 3))));
+      await tester.pump();
+
+      expect(device.watches, 1);
+      expect(device.cancels, 1);
+      expect(device.requests, 0);
+      expect(sharing.calls, isEmpty);
+      runtime.dispose();
+    },
+  );
+
+  testWidgets(
+    'an earlier end of one group leaves the other stream running',
+    (tester) async {
+      final device = _Device();
+      final sharing = _RecordingSharing();
+      final moment = start;
+      var elapsed = Duration.zero;
+      final ending = _group(
+        id: 'ending',
+        at: moment,
+        endsAt: moment.add(const Duration(minutes: 30)),
+      );
+      final staying = _group(
+        id: 'staying',
+        at: moment,
+        endsAt: moment.add(const Duration(hours: 2)),
+      );
+      final runtime = _runtime(
+        device: device,
+        sharing: sharing,
+        groups: [ending, staying],
+        now: () => moment.add(elapsed),
+      );
+      final gate = Completer<void>();
+
+      runtime.start();
+      runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      await runtime.settle();
+      device.checkGate = gate;
+      runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+
+      ending.endsAt = moment.add(const Duration(minutes: 1));
+      runtime.onSharingTargetsChanged();
+      device.emit(_fix(moment));
+      expect(device.cancels, 0);
+      expect(sharing.calls, isEmpty);
+
+      elapsed = const Duration(minutes: 1);
+      await tester.pump(const Duration(minutes: 1));
+
+      expect(device.cancels, 0);
+      expect(device.watches, 1);
+
+      final pending = runtime.settle();
+      gate.complete();
+      await pending;
+      await tester.pump();
+      await runtime.settle();
+      device.emit(_fix(moment.add(elapsed)));
+      await tester.pump();
+
+      expect(device.cancels, 0);
+      expect(device.watches, 1);
+      expect(device.requests, 0);
+      expect(sharing.calls, hasLength(1));
+      runtime.dispose();
+    },
+  );
+
+  testWidgets(
+    'a later group end does not cancel on the old boundary',
+    (tester) async {
+      final device = _Device();
+      final sharing = _RecordingSharing();
+      final moment = start;
+      var elapsed = Duration.zero;
+      final group = _active(
+        moment,
+        endsAt: moment.add(const Duration(minutes: 1)),
+      );
+      final runtime = _runtime(
+        device: device,
+        sharing: sharing,
+        groups: [group],
+        now: () => moment.add(elapsed),
+      );
+      final gate = Completer<void>();
+
+      runtime.start();
+      runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+      await runtime.settle();
+      device.checkGate = gate;
+      runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await tester.pump();
+
+      group.endsAt = moment.add(const Duration(minutes: 3));
+      runtime.onSharingTargetsChanged();
+
+      elapsed = const Duration(minutes: 1);
+      await tester.pump(const Duration(minutes: 1));
+      device.emit(_fix(moment.add(elapsed)));
+
+      expect(device.cancels, 0);
+      expect(device.watches, 1);
+      expect(sharing.calls, isEmpty);
+
+      elapsed = const Duration(minutes: 3);
+      await tester.pump(const Duration(minutes: 2));
+      device.emit(_fix(moment.add(elapsed)));
+
+      expect(gate.isCompleted, isFalse);
+      expect(device.cancels, 1);
+      expect(device.watches, 1);
+      expect(device.requests, 0);
+      expect(sharing.calls, isEmpty);
+      runtime.dispose();
+    },
+  );
+
+  test('a new group after the last one disappeared is not restored by a stale check', () async {
+    final groups = [_active(start)];
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: groups,
+      now: start,
+    );
+    final oldCheck = Completer<void>();
+    final nextCheck = Completer<void>();
+
+    runtime.start();
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.checkGate = oldCheck;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    final checksDuringHold = device.checks;
+    expect(device.watches, 1);
+
+    groups.clear();
+    runtime.onSharingTargetsChanged();
+    device.emit(_fix(start));
+    expect(device.cancels, 1);
+    expect(sharing.calls, isEmpty);
+
+    groups.add(_group(id: 'later', at: start));
+    device.checkGate = nextCheck;
+    runtime.onSharingTargetsChanged();
+    final pending = runtime.settle();
+    oldCheck.complete();
+    await pending;
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+
+    expect(device.checks, checksDuringHold + 1);
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(device.requests, 0);
+    expect(sharing.calls, isEmpty);
+
+    nextCheck.complete();
+    await runtime.settle();
+    device.emit(_fix(start.add(const Duration(seconds: 10))));
+    await runtime.settle();
+
+    expect(device.watches, 2);
+    expect(device.cancels, 1);
+    expect(device.requests, 0);
+    expect(sharing.calls, hasLength(1));
+    expect(sharing.calls.single.groupIds, ['later']);
+    runtime.dispose();
+  });
+
+  test('a background recheck stops when permission is revoked', () async {
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+    final resumedCheck = Completer<void>();
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.checkGate = resumedCheck;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start));
+    expect(sharing.calls, isEmpty);
+
+    device.checkGate = null;
+    device.permission = LocationAccess.denied;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
+    resumedCheck.complete();
+    await Future<void>.delayed(Duration.zero);
+    await runtime.settle();
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+    await Future<void>.delayed(Duration.zero);
+    await runtime.settle();
+
+    expect(device.requests, 0);
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(sharing.calls, isEmpty);
+    runtime.dispose();
+  });
+
+  test('a background recheck stops when the location service is disabled', () async {
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+    final resumedCheck = Completer<void>();
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.checkGate = resumedCheck;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+
+    device.servicesEnabled = false;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
+    resumedCheck.complete();
+    await Future<void>.delayed(Duration.zero);
+    await runtime.settle();
+    device.emit(_fix(start));
+    await Future<void>.delayed(Duration.zero);
+    await runtime.settle();
+
+    expect(device.checks, 2);
+    expect(device.requests, 0);
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(sharing.calls, isEmpty);
+    runtime.dispose();
+  });
+
+  test('a background recheck stops when the location service check fails', () async {
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+    final resumedCheck = Completer<void>();
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.checkGate = resumedCheck;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+
+    device.serviceError = StateError('location service unavailable');
+    runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
+    resumedCheck.complete();
+    await Future<void>.delayed(Duration.zero);
+    await runtime.settle();
+    device.emit(_fix(start));
+    await Future<void>.delayed(Duration.zero);
+    await runtime.settle();
+
+    expect(device.requests, 0);
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(sharing.calls, isEmpty);
+    runtime.dispose();
+  });
+
+  test('a background recheck stops when checkPermission fails', () async {
+    final device = _Device(throwOnCheck: 3);
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+    final resumedCheck = Completer<void>();
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.checkGate = resumedCheck;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    expect(device.checks, 2);
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.paused);
+    resumedCheck.complete();
+    await Future<void>.delayed(Duration.zero);
+    await runtime.settle();
+    device.emit(_fix(start));
+    await Future<void>.delayed(Duration.zero);
+    await runtime.settle();
+
+    expect(device.checks, 3);
+    expect(device.requests, 0);
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(sharing.calls, isEmpty);
+    runtime.dispose();
+  });
+
+  test('dispose during a delayed resume check ignores a late success', () async {
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+    final gate = Completer<void>();
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.checkGate = gate;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start));
+    expect(sharing.calls, isEmpty);
+    expect(device.watches, 1);
+
+    runtime.dispose();
+    gate.complete();
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+    await Future<void>.delayed(Duration.zero);
+
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(sharing.calls, isEmpty);
+  });
+
+  test('detach during a delayed resume check ignores a late success', () async {
+    final device = _Device();
+    final sharing = _RecordingSharing();
+    final runtime = _runtime(
+      device: device,
+      sharing: sharing,
+      groups: [_active(start)],
+      now: start,
+    );
+    final gate = Completer<void>();
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await runtime.settle();
+    device.checkGate = gate;
+    runtime.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start));
+    expect(sharing.calls, isEmpty);
+
+    runtime.didChangeAppLifecycleState(AppLifecycleState.detached);
+    gate.complete();
+    await Future<void>.delayed(Duration.zero);
+    device.emit(_fix(start.add(const Duration(seconds: 5))));
+    await runtime.settle();
+
+    expect(device.watches, 1);
+    expect(device.cancels, 1);
+    expect(device.requests, 0);
+    expect(sharing.calls, isEmpty);
     runtime.dispose();
   });
 
@@ -651,10 +1794,11 @@ GeoGroup _group({
 }
 
 class _ShareCall {
-  _ShareCall(this.userId, this.sample);
+  _ShareCall(this.userId, this.sample, this.groupIds);
 
   final String userId;
   final LocationSample sample;
+  final List<String> groupIds;
 }
 
 class _RecordingSharing extends LocationSharingService {
@@ -670,7 +1814,9 @@ class _RecordingSharing extends LocationSharingService {
     required List<GeoGroup> groups,
     required LocationSample sample,
   }) async {
-    calls.add(_ShareCall(userId, sample));
+    calls.add(_ShareCall(userId, sample, [
+      for (final group in groups) group.id,
+    ]));
     final gate = this.gate;
     if (gate != null) {
       await gate.future;
@@ -683,11 +1829,22 @@ class _Device implements LocationDevice {
     this.servicesEnabled = true,
     this.permission = LocationAccess.granted,
     this.afterRequest = LocationAccess.granted,
+    this.statusAfterRequest,
+    this.throwOnCheck,
   });
 
   bool servicesEnabled;
   LocationAccess permission;
   LocationAccess afterRequest;
+
+  /// Статус, который увидит следующая проверка, если он отличается от ответа запроса.
+  final LocationAccess? statusAfterRequest;
+
+  /// Номер проверки, которая завершается ошибкой. Доступ после неё не считается сохранённым.
+  final int? throwOnCheck;
+  Completer<void>? checkGate;
+  Completer<void>? serviceGate;
+  Object? serviceError;
   Completer<LocationAccess>? requestGate;
   final streams = <_StickyFixStream>[];
 
@@ -697,11 +1854,28 @@ class _Device implements LocationDevice {
   int cancels = 0;
 
   @override
-  Future<bool> isLocationServiceEnabled() async => servicesEnabled;
+  Future<bool> isLocationServiceEnabled() async {
+    final gate = serviceGate;
+    if (gate != null) {
+      await gate.future;
+    }
+    final error = serviceError;
+    if (error != null) {
+      throw error;
+    }
+    return servicesEnabled;
+  }
 
   @override
   Future<LocationAccess> checkPermission() async {
     checks++;
+    final gate = checkGate;
+    if (gate != null) {
+      await gate.future;
+    }
+    if (throwOnCheck != null && checks == throwOnCheck) {
+      throw StateError('permission status unknown');
+    }
     return permission;
   }
 
@@ -712,7 +1886,7 @@ class _Device implements LocationDevice {
     if (gate != null) {
       return gate.future;
     }
-    permission = afterRequest;
+    permission = statusAfterRequest ?? afterRequest;
     return Future<LocationAccess>.value(afterRequest);
   }
 

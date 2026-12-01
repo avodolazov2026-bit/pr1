@@ -44,37 +44,34 @@ void main() {
     );
   });
 
-  test(
-    'upsert sends the schema coordinate columns and no client time',
-    () async {
-      final captured = <Map<String, dynamic>>[];
-      final repository = SupabaseLocationRepository(
-        locations: (_) async => const [],
-        upsert: (row) async {
-          captured.add(row);
-        },
-      );
-      final coordinate = GeoCoordinate(
-        latitude: 59.939095,
-        longitude: 30.315868,
-      );
+  test('upsert calls upsert_group_location without a client user id', () async {
+    final captured = <Map<String, dynamic>>[];
+    final repository = SupabaseLocationRepository(
+      locations: (_) async => const [],
+      upsert: (row) async {
+        captured.add(row);
+      },
+    );
+    final coordinate = GeoCoordinate(latitude: 59.939095, longitude: 30.315868);
 
-      await repository.upsertMyLocation(
-        groupId: 'group-7',
-        userId: 'user-7',
-        coordinate: coordinate,
-      );
+    await repository.upsertMyLocation(
+      groupId: 'group-7',
+      userId: 'user-7',
+      coordinate: coordinate,
+    );
 
-      expect(captured, hasLength(1));
-      expect(captured.single, {
-        'group_id': 'group-7',
-        'user_id': 'user-7',
-        'latitude': 59.939095,
-        'longitude': 30.315868,
-      });
-      expect(captured.single.containsKey('updated_at'), isFalse);
-    },
-  );
+    expect(captured, [
+      {
+        'p_group_id': 'group-7',
+        'p_latitude': 59.939095,
+        'p_longitude': 30.315868,
+      },
+    ]);
+    expect(captured.single.containsKey('user_id'), isFalse);
+    expect(captured.single.containsKey('p_user_id'), isFalse);
+    expect(captured.single.containsKey('updated_at'), isFalse);
+    expect(locationUpsertRpcName, 'upsert_group_location');
+  });
 
   test('repository choice follows the startup mode', () {
     expect(

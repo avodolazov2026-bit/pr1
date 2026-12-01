@@ -293,7 +293,8 @@ class _MemberMapState extends State<_MemberMap> {
           widget.group.id != groupId) {
         return;
       }
-      if (access == LocationAccess.granted) {
+      if (access == LocationAccess.granted ||
+          access == LocationAccess.whileInUse) {
         position = await provider.currentPosition();
       }
     } catch (_) {

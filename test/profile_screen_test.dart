@@ -8,6 +8,10 @@ import 'package:geo_groups/profile_screen.dart';
 import 'package:geo_groups/user_profile.dart';
 
 void main() {
+  setUp(() {
+    readSessionUserId = () => 'fixture-user';
+  });
+
   testWidgets('empty name shows an error and disables save', (tester) async {
     final repository = _MemoryProfiles()
       ..profiles['anton'] = const UserProfile(
@@ -31,8 +35,8 @@ void main() {
     tester,
   ) async {
     final repository = _MemoryProfiles();
-    currentDemoUserId = 'elena-kuznetsova';
-    addTearDown(() => currentDemoUserId = defaultDemoUserId);
+    readSessionUserId = () => 'elena-kuznetsova';
+    addTearDown(() => readSessionUserId = () => 'fixture-user');
 
     await _openProfile(
       tester,
@@ -65,7 +69,7 @@ void main() {
     expect(repository.saves.single.userId, 'anton');
     expect(repository.saves.single.displayName, 'Антон');
     expect(repository.saves.single.avatarId, 'blue_face');
-    expect(currentDemoUserId, 'elena-kuznetsova');
+    expect(sessionUserId!, 'elena-kuznetsova');
   });
 
   testWidgets('a late load for the previous user does not replace the form', (

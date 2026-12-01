@@ -7,8 +7,12 @@ import 'package:geo_groups/theme/app_theme.dart';
 import 'package:geo_groups/widgets/qunora_logo.dart';
 
 void main() {
+  setUp(() {
+    readSessionUserId = () => 'fixture-user';
+  });
+
   testWidgets('Home screen shows the invitation action', (tester) async {
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
     await tester.pumpWidget(const MyApp());
 
     expect(find.text('Qunora'), findsOneWidget);
@@ -77,7 +81,7 @@ void main() {
   });
 
   testWidgets('home screen uses the Qunora logos', (tester) async {
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
     await tester.pumpWidget(const MyApp());
 
     expect(

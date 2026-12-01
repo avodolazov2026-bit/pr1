@@ -8,7 +8,7 @@ import 'package:geo_groups/theme/app_theme.dart';
 
 void main() {
   setUp(() {
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
   });
 
   testWidgets(

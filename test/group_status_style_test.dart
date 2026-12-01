@@ -12,12 +12,14 @@ void main() {
   late List<GeoGroup> groupsBefore;
 
   setUp(() {
+    readSessionUserId = () => 'fixture-user';
+
     groupsBefore = List<GeoGroup>.of(GroupsStore.instance.groups);
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
   });
 
   tearDown(() {
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
     GroupsStore.instance.replaceGroups(groupsBefore);
   });
 
@@ -214,10 +216,10 @@ GeoGroup _memberGroup({
     createdAt: DateTime.now(),
     startsAt: startsAt,
     endsAt: endsAt,
-    createdByUserId: currentDemoUserId,
+    createdByUserId: sessionUserId!,
     members: [
       GroupMember(
-        id: currentDemoUserId,
+        id: sessionUserId!,
         name: 'Вы',
         role: role,
         status: MembershipStatus.active,

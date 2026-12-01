@@ -19,13 +19,13 @@ void main() {
   late List<GeoGroup> groupsBefore;
 
   setUp(() {
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
     groupsBefore = List<GeoGroup>.of(GroupsStore.instance.groups);
     SharedPreferences.setMockInitialValues({});
   });
 
   tearDown(() {
-    currentDemoUserId = defaultDemoUserId;
+    readSessionUserId = () => 'fixture-user';
     GroupsStore.instance.groups
       ..clear()
       ..addAll(groupsBefore);

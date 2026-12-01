@@ -1,18 +1,27 @@
 import 'package:flutter/material.dart';
 
 import 'package:geo_groups/edit_group_screen.dart';
+import 'package:geo_groups/foreground_location_sharing.dart';
 import 'package:geo_groups/geo_group.dart';
 import 'package:geo_groups/group_map_screen.dart';
+import 'package:geo_groups/group_repository.dart';
 import 'package:geo_groups/group_status_style.dart';
 import 'package:geo_groups/map_time_format.dart';
 import 'package:geo_groups/member_distance.dart';
 import 'package:geo_groups/user_profile.dart';
 
 class GroupScreen extends StatefulWidget {
-  const GroupScreen({super.key, required this.group, this.onChanged, this.now});
+  const GroupScreen({
+    super.key,
+    required this.group,
+    this.onChanged,
+    this.now,
+    this.groups,
+  });
 
   final GeoGroup group;
   final VoidCallback? onChanged;
+  final GroupReadRepository? groups;
 
   /// Фиксированный момент для подписей «обновлено …». В приложении это текущее время.
   final DateTime? now;
@@ -22,6 +31,9 @@ class GroupScreen extends StatefulWidget {
 }
 
 class _GroupScreenState extends State<GroupScreen> {
+  bool _isEnding = false;
+  bool _isLeaving = false;
+
   Future<void> _confirmLeave(BuildContext context) async {
     final confirmed = await showDialog<bool>(
       context: context,
@@ -46,17 +58,31 @@ class _GroupScreenState extends State<GroupScreen> {
         );
       },
     );
-    if (confirmed != true || !context.mounted) {
+    if (confirmed != true || !context.mounted || _isLeaving) {
       return;
     }
-
-    for (final member in widget.group.members) {
-      if (member.isCurrentUser) {
-        member.status = MembershipStatus.left;
+    setState(() => _isLeaving = true);
+    try {
+      final left = await GroupsStore.instance.leaveGroupAsync(widget.group.id);
+      if (!left || !context.mounted) {
+        return;
+      }
+      notifySharingTargetsChanged();
+      widget.onChanged?.call();
+      Navigator.of(context).pop(widget.group.name);
+    } on GroupRequestException catch (error) {
+      if (!context.mounted) {
+        return;
+      }
+      setState(() {});
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message)),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isLeaving = false);
       }
     }
-    widget.onChanged?.call();
-    Navigator.of(context).pop(widget.group.name);
   }
 
   Future<void> _confirmEnd() async {
@@ -86,24 +112,47 @@ class _GroupScreenState extends State<GroupScreen> {
         );
       },
     );
-    if (confirmed != true || !mounted) {
+    if (confirmed != true || !mounted || _isEnding) {
       return;
     }
-    GroupsStore.instance.endGroup(widget.group);
-    setState(() {});
-    widget.onChanged?.call();
+    setState(() => _isEnding = true);
+    try {
+      final ended = await GroupsStore.instance.endGroupAsync(widget.group.id);
+      if (!ended || !mounted) {
+        return;
+      }
+      notifySharingTargetsChanged();
+      widget.onChanged?.call();
+    } on GroupRequestException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      notifySharingTargetsChanged();
+      widget.onChanged?.call();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message)),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isEnding = false);
+      }
+    }
   }
 
   Future<void> _edit() async {
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
-        builder: (context) => EditGroupScreen(group: widget.group),
+        builder: (context) => EditGroupScreen(
+          group: widget.group,
+          groups: widget.groups,
+        ),
       ),
     );
     if (saved != true || !mounted) {
       return;
     }
     setState(() {});
+    notifySharingTargetsChanged();
     widget.onChanged?.call();
     ScaffoldMessenger.of(context)
         .showSnackBar(const SnackBar(content: Text('Изменения сохранены')));
@@ -222,7 +271,9 @@ class _GroupScreenState extends State<GroupScreen> {
                     if (canEnd || canCancel || canLeave) ...[
                       if (group.canUseMap) const SizedBox(height: 12),
                       OutlinedButton.icon(
-                        onPressed: canEnd || canCancel
+                        onPressed: _isLeaving || _isEnding
+                            ? null
+                            : canEnd || canCancel
                             ? _confirmEnd
                             : () => _confirmLeave(context),
                         style: OutlinedButton.styleFrom(
@@ -261,7 +312,7 @@ List<String> _memberLocationLines(
   DateTime now,
 ) {
   final location = group.memberLocation(member.id);
-  final own = group.memberLocation(currentDemoUserId);
+  final own = group.memberLocation(groupActorUserId);
   final meters = location == null || own == null
       ? null
       : geodesicDistanceMeters(

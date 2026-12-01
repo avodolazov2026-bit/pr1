@@ -10,7 +10,7 @@ void main() {
   const userId = 'period-member';
 
   setUp(() {
-    currentDemoUserId = userId;
+    readSessionUserId = () => userId;
     GroupsStore.instance.replaceGroups(const []);
   });
 
