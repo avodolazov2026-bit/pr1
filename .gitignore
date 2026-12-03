@@ -58,3 +58,7 @@ app.*.map.json
 /android_log.txt
 /*.log
 android_log.txt
+
+# локальные отчёты и тестовая обвязка
+*-diff.txt
+*-review.txt
