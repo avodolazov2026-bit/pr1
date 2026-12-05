@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:geo_groups/geo_coordinate.dart';
 import 'package:geo_groups/geo_group.dart';
 import 'package:geo_groups/group_card.dart';
 import 'package:geo_groups/group_screen.dart';
 import 'package:geo_groups/group_status_style.dart';
+import 'package:geo_groups/member_distance.dart';
 import 'package:geo_groups/theme/app_theme.dart';
 
 void main() {
@@ -87,27 +89,135 @@ void main() {
   testWidgets('the members section shows the current user role', (
     tester,
   ) async {
-    final now = DateTime.now();
-    final organizer = _group(
-      name: 'Группа организатора',
-      startsAt: now.subtract(const Duration(hours: 1)),
-      endsAt: now.add(const Duration(hours: 2)),
-      role: MemberRole.organizer,
-    );
-    await tester.pumpWidget(_screenApp(organizer));
-    expect(find.text('Участники'), findsOneWidget);
-    expect(find.text('Вы'), findsOneWidget);
-    expect(find.text('Организатор'), findsOneWidget);
+    final semantics = tester.ensureSemantics();
+    try {
+      final now = DateTime.now();
+      final organizer = _group(
+        name: 'Группа организатора',
+        startsAt: now.subtract(const Duration(hours: 1)),
+        endsAt: now.add(const Duration(hours: 2)),
+        role: MemberRole.organizer,
+      );
+      await tester.pumpWidget(_screenApp(organizer));
+      final youTile = find.ancestor(
+        of: find.text('Вы'),
+        matching: find.byType(ListTile),
+      );
+      expect(find.text('Участники'), findsOneWidget);
+      expect(find.text('Вы'), findsOneWidget);
+      expect(find.byIcon(Icons.star), findsOneWidget);
+      final organizerLabel = tester.getSemantics(youTile).label;
+      expect(organizerLabel, contains('Вы'));
+      expect(organizerLabel, contains('Организатор'));
+      expect(tester.widget<ListTile>(youTile).trailing, isNull);
 
-    final participant = _group(
-      name: 'Группа участника',
-      startsAt: now.subtract(const Duration(hours: 1)),
-      endsAt: now.add(const Duration(hours: 2)),
-    );
-    await tester.pumpWidget(_screenApp(participant));
-    expect(find.text('Вы'), findsOneWidget);
-    expect(find.text('Организатор'), findsNothing);
+      final participant = _group(
+        name: 'Группа участника',
+        startsAt: now.subtract(const Duration(hours: 1)),
+        endsAt: now.add(const Duration(hours: 2)),
+      );
+      await tester.pumpWidget(_screenApp(participant));
+      final participantTile = find.ancestor(
+        of: find.text('Вы'),
+        matching: find.byType(ListTile),
+      );
+      expect(find.text('Вы'), findsOneWidget);
+      expect(find.byIcon(Icons.star), findsNothing);
+      expect(tester.getSemantics(participantTile).label, isNot(contains('Организатор')));
+    } finally {
+      semantics.dispose();
+    }
   });
+
+  testWidgets(
+    'organizer star and peer distance show together without self-distance',
+    (tester) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        final now = DateTime.now();
+        final distance = formatDistanceMeters(
+          geodesicDistanceMeters(55.75, 37.62, 55.753, 37.62)!,
+        )!;
+        final group = GeoGroup(
+          id: 'star-distance',
+          name: 'Группа участника',
+          createdAt: now.subtract(const Duration(days: 1)),
+          startsAt: now.subtract(const Duration(hours: 1)),
+          endsAt: now.add(const Duration(hours: 2)),
+          createdByUserId: 'maria',
+          members: [
+            GroupMember(
+              id: sessionUserId!,
+              name: 'Вы',
+              status: MembershipStatus.active,
+            ),
+            GroupMember(
+              id: 'maria',
+              name: 'Мария',
+              role: MemberRole.organizer,
+              status: MembershipStatus.active,
+            ),
+          ],
+          memberLocations: [
+            GroupMemberLocation(
+              memberId: sessionUserId!,
+              coordinate: GeoCoordinate(latitude: 55.75, longitude: 37.62),
+              updatedAt: now,
+            ),
+            GroupMemberLocation(
+              memberId: 'maria',
+              coordinate: GeoCoordinate(latitude: 55.753, longitude: 37.62),
+              updatedAt: now,
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.light(),
+            home: GroupScreen(group: group, now: now),
+          ),
+        );
+
+        final youTile = find.ancestor(
+          of: find.text('Вы'),
+          matching: find.byType(ListTile),
+        );
+        final organizerTile = find.ancestor(
+          of: find.text('Мария'),
+          matching: find.byType(ListTile),
+        );
+
+        expect(
+          find.descendant(of: organizerTile, matching: find.byIcon(Icons.star)),
+          findsOneWidget,
+        );
+        final organizerLabel = tester.getSemantics(organizerTile).label;
+        expect(organizerLabel, contains('Мария'));
+        expect(organizerLabel, contains('Организатор'));
+        expect(
+          tester.getSemantics(youTile).label,
+          isNot(contains('Организатор')),
+        );
+        expect(
+          find.descendant(of: organizerTile, matching: find.text(distance)),
+          findsOneWidget,
+        );
+        expect(tester.widget<ListTile>(organizerTile).trailing, isA<Text>());
+        expect(
+          find.descendant(of: youTile, matching: find.byIcon(Icons.star)),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: youTile, matching: find.text(distance)),
+          findsNothing,
+        );
+        expect(tester.widget<ListTile>(youTile).trailing, isNull);
+      } finally {
+        semantics.dispose();
+      }
+    },
+  );
 }
 
 void _expectBadgeUsesScheduleStyle(WidgetTester tester, GeoGroup group) {

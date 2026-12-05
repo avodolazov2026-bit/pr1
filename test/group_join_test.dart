@@ -514,19 +514,21 @@ void main() {
 }
 
 Finder _memberRow(String name) {
-  return find.byWidgetPredicate((widget) {
-    if (widget is! ListTile) {
-      return false;
-    }
-    final title = widget.title;
-    return title is Text && title.data == name;
-  });
+  return find.ancestor(
+    of: find.text(name),
+    matching: find.byType(ListTile),
+  );
 }
 
 ProfileAvatar _avatarInRow(WidgetTester tester, String name) {
+  final row = _memberRow(name);
+  final leading = tester.widget<ListTile>(row).leading;
+  if (leading is ProfileAvatar) {
+    return leading;
+  }
   return tester.widget<ProfileAvatar>(
     find.descendant(
-      of: _memberRow(name),
+      of: row,
       matching: find.byType(ProfileAvatar),
     ),
   );
@@ -616,6 +618,9 @@ class _SilentJoinLocation implements CurrentLocationProvider {
 
   @override
   Future<GeoCoordinate?> currentPosition() async => null;
+
+  @override
+  Stream<LocationFix> watchPositionFixes() => const Stream.empty();
 }
 
 class _MemoryProfiles implements UserProfileRepository {
