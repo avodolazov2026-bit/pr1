@@ -1,0 +1,24 @@
+# Не база для RPC-тестов: здесь нет auth.users, auth.jwt() и миграций проекта.
+# Порт опубликован только на loopback.
+services:
+  postgres-test:
+    image: postgres:16
+    container_name: geo_groups_rpc_test
+    environment:
+      POSTGRES_DB: geo_groups_rpc_test
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "127.0.0.1:54322:5432"
+    command: >
+      postgres
+      -c shared_preload_libraries=
+      -c log_statement=ddl
+      -c jit=off
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d geo_groups_rpc_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    volumes:
+      - ./supabase/test-init:/docker-entrypoint-initdb.d:ro
