@@ -265,4 +265,13 @@ class _Invites implements GroupInvitationRepository {
   Future<AcceptResult?> acceptSaved(String savedInvitationId) {
     throw UnimplementedError();
   }
+
+  @override
+  Future<void> setMembershipIdentity({
+    required String groupId,
+    required String displayName,
+    required String avatarId,
+  }) {
+    throw UnimplementedError();
+  }
 }

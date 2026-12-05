@@ -102,6 +102,13 @@ abstract class GroupInvitationRepository {
 
   /// Вступление по строке списка. Токен клиенту не передаётся.
   Future<AcceptResult?> acceptSaved(String savedInvitationId);
+
+  /// Имя и аватар в своей активной строке memberships после приёма.
+  Future<void> setMembershipIdentity({
+    required String groupId,
+    required String displayName,
+    required String avatarId,
+  });
 }
 
 typedef InvitationRpcCall = Future<Object?> Function(
@@ -211,6 +218,22 @@ class SupabaseGroupInvitationRepository implements GroupInvitationRepository {
       {'p_saved_invitation_id': savedInvitationId},
     );
     return acceptResultFromRow(_firstRow(raw));
+  }
+
+  @override
+  Future<void> setMembershipIdentity({
+    required String groupId,
+    required String displayName,
+    required String avatarId,
+  }) async {
+    await _rpc(
+      'set_membership_identity',
+      {
+        'p_group_id': groupId,
+        'p_display_name': displayName,
+        'p_avatar_id': avatarId,
+      },
+    );
   }
 }
 

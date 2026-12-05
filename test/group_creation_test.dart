@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -581,4 +583,7 @@ class _SilentLocation implements CurrentLocationProvider {
   Future<GeoCoordinate?> currentPosition() async {
     return null;
   }
+
+  @override
+  Stream<LocationFix> watchPositionFixes() => const Stream.empty();
 }

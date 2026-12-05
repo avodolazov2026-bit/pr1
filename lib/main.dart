@@ -71,7 +71,8 @@ class _SupabaseStartupAppState extends State<_SupabaseStartupApp> {
     super.initState();
     _groups = AccountGroupLoader(
       readUserId: () => Supabase.instance.client.auth.currentUser?.id,
-      loadGroups: () => groupRepositoryFor(SupabaseStartup.ready).loadMyGroups(),
+      loadGroups: () =>
+          groupRepositoryFor(SupabaseStartup.ready).loadMyGroups(),
     );
     _availability = ServiceAvailabilityController(check: _openWhenReachable);
   }
@@ -87,28 +88,28 @@ class _SupabaseStartupAppState extends State<_SupabaseStartupApp> {
     if (_authSubscription != null) {
       return;
     }
-    _authSubscription = Supabase.instance.client.auth.onAuthStateChange.listen(
-      (state) {
-        final next = state.session?.user.id;
-        if (next != _observedSessionId) {
-          _observedSessionId = next;
-          sessionEpoch.value++;
-        }
-        switch (state.event) {
-          case AuthChangeEvent.signedOut:
-            _groups.signOut();
-            break;
-          case AuthChangeEvent.signedIn:
-          case AuthChangeEvent.tokenRefreshed:
-            _reloadGroups();
-            break;
-          case AuthChangeEvent.initialSession:
-            break;
-          default:
-            break;
-        }
-      },
-    );
+    _authSubscription = Supabase.instance.client.auth.onAuthStateChange.listen((
+      state,
+    ) {
+      final next = state.session?.user.id;
+      if (next != _observedSessionId) {
+        _observedSessionId = next;
+        sessionEpoch.value++;
+      }
+      switch (state.event) {
+        case AuthChangeEvent.signedOut:
+          _groups.signOut();
+          break;
+        case AuthChangeEvent.signedIn:
+        case AuthChangeEvent.tokenRefreshed:
+          _reloadGroups();
+          break;
+        case AuthChangeEvent.initialSession:
+          break;
+        default:
+          break;
+      }
+    });
   }
 
   Future<void> _reloadGroups() async {
@@ -258,31 +259,28 @@ class _MyAppState extends State<MyApp> {
       return;
     }
     _openInvitePayload = token;
-    final repository =
-        widget.invitations ?? defaultGroupInvitationRepository();
+    final startedAs = sessionUserId;
+    final generation = sessionEpoch.value;
+    final repository = widget.invitations ?? defaultGroupInvitationRepository();
     try {
-      final resolved = await repository.resolve(token);
-      if (!mounted) {
+      final result = await saveResolvedGroupInvite(
+        repository: repository,
+        token: token,
+        stillCurrent: () =>
+            mounted &&
+            appNavigatorKey.currentState != null &&
+            sessionUserId == startedAs &&
+            sessionEpoch.value == generation,
+      );
+      if (result.status == SavedInviteStatus.stale) {
         return;
       }
-      if (resolved == null) {
-        _showInviteMessage('Приглашение недоступно');
-        return;
+      final message = result.isSaved
+          ? 'Приглашение добавлено в список.'
+          : result.message;
+      if (message != null) {
+        _showInviteMessage(message);
       }
-      final saved = await repository.save(token);
-      if (!mounted) {
-        return;
-      }
-      if (saved == null) {
-        _showInviteMessage('Приглашение недоступно');
-        return;
-      }
-      _showInviteMessage('Приглашение добавлено в список.');
-    } on PostgrestException catch (error) {
-      if (!mounted) {
-        return;
-      }
-      _showInviteMessage(error.message);
     } finally {
       if (_openInvitePayload == token) {
         _openInvitePayload = null;
@@ -379,7 +377,7 @@ class _HomeScreenState extends State<HomeScreen> {
     await _refreshUnseen();
   }
 
-   @override
+  @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
 

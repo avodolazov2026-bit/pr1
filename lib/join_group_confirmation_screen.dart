@@ -6,24 +6,56 @@ import 'package:geo_groups/current_location_provider.dart';
 import 'package:geo_groups/geo_group.dart';
 import 'package:geo_groups/user_profile.dart';
 
+/// Выбор имени и аватара без вступления и без записи в группу.
+class MembershipIdentityChoice {
+  const MembershipIdentityChoice({
+    required this.displayName,
+    required this.avatarId,
+  });
+
+  final String displayName;
+  final String avatarId;
+}
+
 class JoinGroupConfirmationScreen extends StatefulWidget {
   const JoinGroupConfirmationScreen({
     super.key,
-    required this.group,
+    this.group,
     required this.userId,
     required this.fallbackName,
-    required this.onJoin,
+    this.onJoin,
     this.repository,
     this.locationProvider,
-  });
+    this.initialDisplayName,
+    this.initialAvatarId,
+    this.title = 'Вступление в группу',
+    this.confirmLabel = 'Вступить в группу',
+    this.showGroupHeader = true,
+    this.requestLocationOnSuccess = true,
+    this.resultOnly = false,
+  }) : assert(
+         resultOnly || (group != null && onJoin != null),
+         'group and onJoin are required when resultOnly is false',
+       );
 
-  final GeoGroup group;
+  final GeoGroup? group;
   final String userId;
   final String fallbackName;
-  final Future<InvitationAcceptResult> Function(String name, String avatarId)
+  final Future<InvitationAcceptResult> Function(String name, String avatarId)?
   onJoin;
   final UserProfileRepository? repository;
   final CurrentLocationProvider? locationProvider;
+
+  /// Если заданы, подставляются вместо (или поверх) профиля после загрузки.
+  final String? initialDisplayName;
+  final String? initialAvatarId;
+  final String title;
+  final String confirmLabel;
+  final bool showGroupHeader;
+  final bool requestLocationOnSuccess;
+
+  /// Только вернуть [MembershipIdentityChoice]; без accept*/RPC и без group.
+  final bool resultOnly;
 
   @override
   State<JoinGroupConfirmationScreen> createState() =>
@@ -84,9 +116,16 @@ class _JoinGroupConfirmationScreenState
     if (!mounted || request != _loadId || userId != widget.userId) {
       return;
     }
-    _nameController.text = profile.displayName;
+    final initialName = widget.initialDisplayName?.trim();
+    final initialAvatar = widget.initialAvatarId?.trim();
+    _nameController.text =
+        initialName != null && initialName.isNotEmpty
+        ? initialName
+        : profile.displayName;
     setState(() {
-      _avatarId = profile.avatarId;
+      _avatarId = initialAvatar != null && initialAvatar.isNotEmpty
+          ? initialAvatar
+          : profile.avatarId;
       _loading = false;
       _submitting = false;
     });
@@ -94,18 +133,35 @@ class _JoinGroupConfirmationScreenState
 
   Future<void> _submit() async {
     final name = _nameController.text.trim();
-    if (name.isEmpty || _submitting || _loading || widget.group.isFinished) {
+    final avatarId = _avatarId.trim();
+    if (name.isEmpty || _submitting || _loading) {
+      return;
+    }
+
+    if (widget.resultOnly) {
+      if (avatarId.isEmpty) {
+        return;
+      }
+      Navigator.of(context).pop(
+        MembershipIdentityChoice(displayName: name, avatarId: avatarId),
+      );
+      return;
+    }
+
+    final group = widget.group!;
+    final onJoin = widget.onJoin!;
+    final blocked = widget.showGroupHeader && group.isFinished;
+    if (blocked) {
       return;
     }
     final userId = widget.userId;
-    final avatarId = _avatarId;
     setState(() {
       _submitting = true;
       _joinError = null;
     });
     late final InvitationAcceptResult result;
     try {
-      result = await widget.onJoin(name, avatarId);
+      result = await onJoin(name, avatarId);
     } catch (_) {
       if (mounted && userId == widget.userId) {
         setState(() {
@@ -119,8 +175,10 @@ class _JoinGroupConfirmationScreenState
       return;
     }
     if (result == InvitationAcceptResult.joined) {
-      final provider = widget.locationProvider ?? DeviceLocationProvider();
-      unawaited(_requestLocationAccess(provider));
+      if (widget.requestLocationOnSuccess) {
+        final provider = widget.locationProvider ?? DeviceLocationProvider();
+        unawaited(_requestLocationAccess(provider));
+      }
       Navigator.of(context).pop(true);
       return;
     }
@@ -150,32 +208,40 @@ class _JoinGroupConfirmationScreenState
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     final colorScheme = Theme.of(context).colorScheme;
-    final group = widget.group;
+    final group = widget.resultOnly ? null : widget.group;
     final name = _nameController.text.trim();
-    final blocked = group.isFinished;
-    final canJoin = !_loading && !_submitting && name.isNotEmpty && !blocked;
+    final showHeader = !widget.resultOnly && widget.showGroupHeader;
+    final blocked = showHeader && (group?.isFinished ?? false);
+    final canConfirm =
+        !_loading &&
+        !_submitting &&
+        name.isNotEmpty &&
+        (!widget.resultOnly || _avatarId.trim().isNotEmpty) &&
+        !blocked;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Вступление в группу')),
+      appBar: AppBar(title: Text(widget.title)),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : SafeArea(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
                 children: [
-                  Text(group.name, style: textTheme.headlineSmall),
-                  const SizedBox(height: 8),
-                  Text(group.statusBadge, style: textTheme.titleMedium),
-                  const SizedBox(height: 4),
-                  Text(group.scheduleSummary, style: textTheme.bodyLarge),
-                  if (group.isUpcoming) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      'Группа ещё не началась. Карта и обмен геопозицией станут доступны после её начала.',
-                      style: textTheme.bodyLarge,
-                    ),
+                  if (showHeader && group != null) ...[
+                    Text(group.name, style: textTheme.headlineSmall),
+                    const SizedBox(height: 8),
+                    Text(group.statusBadge, style: textTheme.titleMedium),
+                    const SizedBox(height: 4),
+                    Text(group.scheduleSummary, style: textTheme.bodyLarge),
+                    if (group.isUpcoming) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        'Группа ещё не началась. Карта и обмен геопозицией станут доступны после её начала.',
+                        style: textTheme.bodyLarge,
+                      ),
+                    ],
+                    const SizedBox(height: 24),
                   ],
-                  const SizedBox(height: 24),
                   Center(
                     child: ProfileAvatar(
                       avatarId: _avatarId,
@@ -237,14 +303,16 @@ class _JoinGroupConfirmationScreenState
                       child: OutlinedButton(
                         onPressed: _submitting
                             ? null
-                            : () => Navigator.of(context).pop(false),
+                            : () => Navigator.of(context).pop(
+                                widget.resultOnly ? null : false,
+                              ),
                         child: const Text('Отмена'),
                       ),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: FilledButton(
-                        onPressed: canJoin ? _submit : null,
+                        onPressed: canConfirm ? _submit : null,
                         child: _submitting
                             ? SizedBox(
                                 width: 20,
@@ -254,7 +322,7 @@ class _JoinGroupConfirmationScreenState
                                   color: colorScheme.onPrimary,
                                 ),
                               )
-                            : const Text('Вступить в группу'),
+                            : Text(widget.confirmLabel),
                       ),
                     ),
                   ],

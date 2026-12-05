@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:geo_groups/geo_group.dart';
 import 'package:geo_groups/group_invitation_repository.dart';
 import 'package:geo_groups/group_repository.dart';
 import 'package:geo_groups/group_schedule_form.dart';
 import 'package:geo_groups/invite_source_sheet.dart';
+import 'package:geo_groups/join_group_route.dart';
 import 'package:geo_groups/user_profile.dart';
 
 class EditGroupScreen extends StatefulWidget {
@@ -212,6 +214,104 @@ class _EditGroupScreenState extends State<EditGroupScreen> {
       _time = picked;
       _extraError = null;
     });
+  }
+
+  void _syncMembersFromGroup() {
+    _members
+      ..clear()
+      ..addAll([
+        for (final member in widget.group.members)
+          _MemberDraft(
+            id: member.id,
+            name: member.name,
+            status: member.status,
+            role: member.role,
+            distanceMeters: member.distanceMeters,
+            persisted: member,
+          ),
+      ]);
+  }
+
+  Future<void> _editOrganizerIdentity() async {
+    final userId = sessionUserId;
+    if (userId == null) {
+      return;
+    }
+    _MemberDraft? organizer;
+    for (final member in _members) {
+      if (member.role == MemberRole.organizer && member.id == userId) {
+        organizer = member;
+        break;
+      }
+    }
+    if (organizer == null) {
+      return;
+    }
+
+    var initialName =
+        (organizer.persisted?.name ?? organizer.name).trim();
+    var initialAvatar = (organizer.persisted?.avatarId ?? '').trim();
+    if (initialName.isEmpty || initialAvatar.isEmpty) {
+      try {
+        final profile = await UserProfileStore.instance.loadProfile(
+          userId: userId,
+          fallbackName: groupActorName,
+        );
+        if (!mounted) {
+          return;
+        }
+        if (initialName.isEmpty) {
+          initialName = profile.displayName.trim();
+        }
+        if (initialAvatar.isEmpty) {
+          initialAvatar = profile.avatarId.trim();
+        }
+      } catch (_) {}
+    }
+
+    final chosen = await openMembershipIdentityEditor(
+      context: context,
+      initialDisplayName: initialName.isEmpty ? null : initialName,
+      initialAvatarId: initialAvatar.isEmpty ? null : initialAvatar,
+    );
+    if (chosen == null || !mounted) {
+      return;
+    }
+
+    final displayName = chosen.displayName.trim();
+    final avatarId = chosen.avatarId.trim();
+    if (displayName.isEmpty || avatarId.isEmpty) {
+      return;
+    }
+
+    try {
+      await defaultGroupInvitationRepository().setMembershipIdentity(
+        groupId: widget.group.id,
+        displayName: displayName,
+        avatarId: avatarId,
+      );
+      await GroupsStore.instance.reloadGroup(widget.group.id);
+    } on PostgrestException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message)),
+      );
+      return;
+    } catch (_) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не удалось сохранить имя и аватар')),
+      );
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    setState(_syncMembersFromGroup);
   }
 
   Future<void> _invitePeople() {
@@ -443,6 +543,17 @@ class _EditGroupScreenState extends State<EditGroupScreen> {
                       radius: 20,
                     ),
               title: Text('$organizerName — организатор'),
+              trailing:
+                  organizer != null &&
+                      organizer.role == MemberRole.organizer &&
+                      sessionUserId != null &&
+                      organizer.id == sessionUserId
+                  ? IconButton(
+                      tooltip: 'Изменить имя и аватар в этой группе',
+                      icon: const Icon(Icons.edit_outlined),
+                      onPressed: _editOrganizerIdentity,
+                    )
+                  : null,
             ),
             for (final member in activeMembers)
               ListTile(

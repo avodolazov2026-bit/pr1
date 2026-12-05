@@ -204,6 +204,24 @@ void main() {
     expect(again?.membershipResult, MembershipResult.alreadyMember);
   });
 
+  test('setMembershipIdentity sends the chosen name and avatar', () async {
+    final rpc = _FakeRpc({'set_membership_identity': null});
+    final repository = SupabaseGroupInvitationRepository(rpc: rpc.call);
+
+    await repository.setMembershipIdentity(
+      groupId: 'group-1',
+      displayName: 'В походе',
+      avatarId: 'blue_face',
+    );
+
+    expect(rpc.calls.single.$1, 'set_membership_identity');
+    expect(rpc.calls.single.$2, {
+      'p_group_id': 'group-1',
+      'p_display_name': 'В походе',
+      'p_avatar_id': 'blue_face',
+    });
+  });
+
   test('a token that is not 64 lowercase hex characters skips the rpc', () async {
     final rpc = _FakeRpc(const {});
     final repository = SupabaseGroupInvitationRepository(rpc: rpc.call);

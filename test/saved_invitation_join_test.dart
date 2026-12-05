@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'package:geo_groups/geo_group.dart';
@@ -9,6 +10,7 @@ import 'package:geo_groups/group_invitation.dart' as cards;
 import 'package:geo_groups/group_invitation_repository.dart';
 import 'package:geo_groups/group_repository.dart';
 import 'package:geo_groups/invitations_screen.dart';
+import 'package:geo_groups/join_group_confirmation_screen.dart';
 
 void main() {
   late List<GeoGroup> groupsBefore;
@@ -17,6 +19,7 @@ void main() {
   late String? Function() sessionBefore;
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     groupsBefore = List<GeoGroup>.of(GroupsStore.instance.groups);
     invitationsBefore = List<cards.GroupInvitation>.of(
       GroupsStore.instance.invitations,
@@ -33,6 +36,63 @@ void main() {
     GroupsStore.instance.invitations
       ..clear()
       ..addAll(invitationsBefore);
+  });
+
+  testWidgets('cancel on the confirmation screen does not accept the invitation', (
+    tester,
+  ) async {
+    final invitations = _FakeInvitations(
+      saved: [_row('saved-cancel', 'Прогулка')],
+      result: const AcceptResult(
+        groupId: 'group-cancel',
+        membershipResult: MembershipResult.joined,
+      ),
+    );
+    await _open(tester, invitations: invitations);
+
+    await _openJoinConfirmation(tester);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+
+    expect(invitations.acceptedIds, isEmpty);
+    expect(invitations.identityCalls, isEmpty);
+    expect(find.byType(JoinGroupConfirmationScreen), findsNothing);
+    expect(find.text('Прогулка'), findsOneWidget);
+    expect(find.text('Вы вступили в группу'), findsNothing);
+  });
+
+  testWidgets('an active member does not open the confirmation screen', (
+    tester,
+  ) async {
+    const userId = 'fixture-user';
+    GroupsStore.instance.replaceGroups([
+      _group('group-active', userId),
+    ]);
+    final invitations = _FakeInvitations(
+      saved: [
+        SavedGroupInvitation(
+          savedInvitationId: 'saved-active',
+          invitationId: 'link-active',
+          groupId: 'group-active',
+          groupName: 'Уже своя',
+          startsAt: DateTime.utc(2026, 11, 20, 9),
+          organizerDisplayName: 'Ника',
+          isPending: true,
+        ),
+      ],
+      result: const AcceptResult(
+        groupId: 'group-active',
+        membershipResult: MembershipResult.joined,
+      ),
+    );
+    await _open(tester, invitations: invitations);
+
+    await tester.tap(find.text('Вступить в группу'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(JoinGroupConfirmationScreen), findsNothing);
+    expect(invitations.acceptedIds, isEmpty);
+    expect(find.text('Вы уже участвуете в этой группе'), findsOneWidget);
   });
 
   testWidgets('join uses the saved invitation id and refreshes the list', (
@@ -54,8 +114,7 @@ void main() {
       },
     );
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pumpAndSettle();
+    await _joinThroughConfirmation(tester);
 
     expect(invitations.acceptedIds, ['saved-1']);
     expect(invitations.tokenAccepts, 0);
@@ -64,6 +123,36 @@ void main() {
     expect(counterRefreshes, 1);
     expect(invitations.listReads, 2);
   });
+
+  testWidgets(
+    'successful join writes membership identity from the confirmation',
+    (tester) async {
+      final invitations = _FakeInvitations(
+        saved: [_row('saved-identity', 'Прогулка')],
+        result: const AcceptResult(
+          groupId: 'group-identity',
+          membershipResult: MembershipResult.joined,
+        ),
+      );
+      await _open(tester, invitations: invitations);
+
+      await _openJoinConfirmation(tester);
+      await tester.enterText(find.byType(TextField), 'В походе');
+      await tester.pump();
+      await tester.tap(find.bySemanticsLabel('Аватар blue_face'));
+      await tester.pump();
+      await _submitJoinConfirmation(tester);
+
+      expect(invitations.acceptedIds, ['saved-identity']);
+      expect(invitations.identityCalls, [
+        (
+          groupId: 'group-identity',
+          displayName: 'В походе',
+          avatarId: 'blue_face',
+        ),
+      ]);
+    },
+  );
 
   testWidgets('an existing membership shows a neutral message and refreshes', (
     tester,
@@ -84,13 +173,14 @@ void main() {
       },
     );
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pumpAndSettle();
+    await _joinThroughConfirmation(tester);
 
     expect(invitations.acceptedIds, ['saved-2']);
+    expect(invitations.identityCalls, isEmpty);
     expect(find.text('Вы уже участвуете в этой группе'), findsOneWidget);
     expect(counterRefreshes, 1);
-    expect(find.text('Поездка'), findsNothing);
+    expect(find.byType(JoinGroupConfirmationScreen), findsOneWidget);
+    expect(find.text('Поездка'), findsOneWidget);
   });
 
   testWidgets('a PostgrestException stays in a snackbar and keeps the row', (
@@ -109,8 +199,7 @@ void main() {
       },
     );
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pumpAndSettle();
+    await _joinThroughConfirmation(tester);
 
     expect(find.text('Приглашение недоступно'), findsOneWidget);
     expect(find.text('Встреча'), findsOneWidget);
@@ -133,8 +222,8 @@ void main() {
     );
     await _open(tester, invitations: invitations);
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pump();
+    await _openJoinConfirmation(tester);
+    await _submitJoinConfirmation(tester, settle: false);
 
     final button = tester.widget<FilledButton>(
       find.ancestor(
@@ -143,7 +232,12 @@ void main() {
       ),
     );
     expect(button.onPressed, isNull);
-    await tester.tap(find.byType(FilledButton).last);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(JoinGroupConfirmationScreen),
+        matching: find.byType(FilledButton),
+      ).last,
+    );
     await tester.pump();
     expect(invitations.acceptedIds, ['saved-4']);
 
@@ -177,10 +271,8 @@ void main() {
       reloadGroups: loader.loadCurrent,
     );
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pump();
-    await tester.tap(find.byType(FilledButton).last);
-    await tester.pump();
+    await _openJoinConfirmation(tester);
+    await _submitJoinConfirmation(tester, settle: false);
     expect(invitations.acceptedIds, ['saved-1']);
 
     gate.complete();
@@ -220,8 +312,7 @@ void main() {
       reloadGroups: loader.loadCurrent,
     );
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pumpAndSettle();
+    await _joinThroughConfirmation(tester);
 
     expect(invitations.acceptedIds, ['saved-5']);
     expect(find.text('Не удалось вступить в группу'), findsNothing);
@@ -274,8 +365,8 @@ void main() {
       reloadGroups: loader.loadCurrent,
     );
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pump();
+    await _openJoinConfirmation(tester);
+    await _submitJoinConfirmation(tester, settle: false);
     userId = 'user-b';
     sessionEpoch.value++;
     firstGate.complete();
@@ -335,8 +426,8 @@ void main() {
       reloadGroups: loader.loadCurrent,
     );
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pump();
+    await _openJoinConfirmation(tester);
+    await _submitJoinConfirmation(tester, settle: false);
     final newer = loader.loadCurrent();
     firstGate.complete();
     await tester.pump();
@@ -379,8 +470,7 @@ void main() {
       reloadGroups: loader.loadCurrent,
     );
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pumpAndSettle();
+    await _joinThroughConfirmation(tester);
 
     expect(invitations.acceptedIds, ['saved-9']);
     expect(GroupsStore.instance.myGroups.map((group) => group.id), ['group-1']);
@@ -414,8 +504,7 @@ void main() {
       },
     );
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pumpAndSettle();
+    await _joinThroughConfirmation(tester);
 
     expect(invitations.acceptedIds, ['saved-10']);
     expect(find.text('Вы вступили в группу'), findsOneWidget);
@@ -442,8 +531,8 @@ void main() {
     );
     await _open(tester, invitations: invitations);
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pump();
+    await _openJoinConfirmation(tester);
+    await _submitJoinConfirmation(tester, settle: false);
     userId = 'user-b';
     sessionEpoch.value++;
     await tester.pumpAndSettle();
@@ -479,8 +568,8 @@ void main() {
     );
     await _open(tester, invitations: invitations);
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pump();
+    await _openJoinConfirmation(tester);
+    await _submitJoinConfirmation(tester, settle: false);
     userId = 'user-b';
     sessionEpoch.value++;
     await tester.pumpAndSettle();
@@ -561,8 +650,7 @@ void main() {
       reloadGroups: loader.loadCurrent,
     );
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pumpAndSettle();
+    await _joinThroughConfirmation(tester);
     expect(
       find.text('Вступление сохранено, но список групп не обновился.'),
       findsOneWidget,
@@ -618,8 +706,8 @@ void main() {
     expect(find.text('Список Б'), findsOneWidget);
     final reads = invitations.listReads;
 
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pump();
+    await _openJoinConfirmation(tester);
+    await _submitJoinConfirmation(tester, settle: false);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
 
     listGate.complete();
@@ -756,8 +844,8 @@ void main() {
       listsBySession: lists,
     );
     await _open(tester, invitations: invitations);
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pump();
+    await _openJoinConfirmation(tester);
+    await _submitJoinConfirmation(tester, settle: false);
 
     lists['user-a'] = [_row('new-a', 'Новый список')];
     userId = 'user-b';
@@ -796,8 +884,8 @@ void main() {
       listsBySession: lists,
     );
     await _open(tester, invitations: invitations);
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pump();
+    await _openJoinConfirmation(tester);
+    await _submitJoinConfirmation(tester, settle: false);
 
     lists['user-a'] = [_row('new-a', 'Новый список')];
     userId = 'user-b';
@@ -852,8 +940,7 @@ void main() {
       invitations: invitations,
       reloadGroups: loader.loadCurrent,
     );
-    await tester.tap(find.text('Вступить в группу'));
-    await tester.pumpAndSettle();
+    await _joinThroughConfirmation(tester);
     expect(
       find.text('Вступление сохранено, но список групп не обновился.'),
       findsOneWidget,
@@ -905,6 +992,34 @@ Future<void> _open(
   await tester.pumpAndSettle();
 }
 
+Future<void> _openJoinConfirmation(WidgetTester tester) async {
+  await tester.tap(find.text('Вступить в группу').first);
+  await tester.pumpAndSettle();
+  expect(find.byType(JoinGroupConfirmationScreen), findsOneWidget);
+}
+
+Future<void> _submitJoinConfirmation(
+  WidgetTester tester, {
+  bool settle = true,
+}) async {
+  await tester.tap(
+    find.descendant(
+      of: find.byType(JoinGroupConfirmationScreen),
+      matching: find.text('Вступить в группу'),
+    ),
+  );
+  if (settle) {
+    await tester.pumpAndSettle();
+  } else {
+    await tester.pump();
+  }
+}
+
+Future<void> _joinThroughConfirmation(WidgetTester tester) async {
+  await _openJoinConfirmation(tester);
+  await _submitJoinConfirmation(tester);
+}
+
 SavedGroupInvitation _row(String id, String name) {
   return SavedGroupInvitation(
     savedInvitationId: id,
@@ -938,6 +1053,8 @@ class _FakeInvitations implements GroupInvitationRepository {
   final List<SavedGroupInvitation> Function()? savedForSession;
   final Map<String?, List<SavedGroupInvitation>>? listsBySession;
   final acceptedIds = <String>[];
+  final identityCalls =
+      <({String groupId, String displayName, String avatarId})>[];
   var tokenAccepts = 0;
   var listReads = 0;
 
@@ -1008,6 +1125,19 @@ class _FakeInvitations implements GroupInvitationRepository {
 
   @override
   Future<SavedGroupInvitation?> save(String token) async => null;
+
+  @override
+  Future<void> setMembershipIdentity({
+    required String groupId,
+    required String displayName,
+    required String avatarId,
+  }) async {
+    identityCalls.add((
+      groupId: groupId,
+      displayName: displayName,
+      avatarId: avatarId,
+    ));
+  }
 }
 
 GeoGroup _group(String id, String userId) {

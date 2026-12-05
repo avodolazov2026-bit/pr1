@@ -212,6 +212,8 @@ class _FakeGroups implements GroupReadRepository {
     required String name,
     required DateTime startsAt,
     DateTime? endsAt,
+    String? displayName,
+    String? avatarId,
   }) async {
     return 'unused';
   }

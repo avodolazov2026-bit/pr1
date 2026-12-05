@@ -43,3 +43,28 @@ Future<bool> openJoinGroupConfirmation({
   }
   return joined == true;
 }
+
+/// Только выбор имени и аватара ([resultOnly]); без accept*/RPC.
+Future<MembershipIdentityChoice?> openMembershipIdentityEditor({
+  required BuildContext context,
+  String? initialDisplayName,
+  String? initialAvatarId,
+}) async {
+  final userId = sessionUserId;
+  if (userId == null) {
+    return null;
+  }
+  return Navigator.of(context).push<MembershipIdentityChoice>(
+    MaterialPageRoute<MembershipIdentityChoice>(
+      builder: (context) => JoinGroupConfirmationScreen(
+        userId: userId,
+        fallbackName: groupActorName,
+        resultOnly: true,
+        initialDisplayName: initialDisplayName,
+        initialAvatarId: initialAvatarId,
+        title: 'Имя и аватар в группе',
+        confirmLabel: 'Сохранить',
+      ),
+    ),
+  );
+}

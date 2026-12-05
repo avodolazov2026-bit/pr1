@@ -4,10 +4,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'package:geo_groups/app_link_handler.dart';
 import 'package:geo_groups/geo_group.dart';
 import 'package:geo_groups/group_invitation.dart';
-import 'package:geo_groups/group_invitation_repository.dart' hide GroupInvitation;
+import 'package:geo_groups/group_invitation_repository.dart'
+    hide GroupInvitation;
+import 'package:geo_groups/invite_link.dart';
 import 'package:geo_groups/join_group_route.dart';
+import 'package:geo_groups/qr_scan_screen.dart';
+import 'package:geo_groups/user_profile.dart';
 
 class InvitationsScreen extends StatefulWidget {
   const InvitationsScreen({
@@ -15,10 +20,14 @@ class InvitationsScreen extends StatefulWidget {
     this.invitations,
     this.onInvitationsChanged,
     this.reloadGroups,
+    this.openQrScan,
   });
 
   final GroupInvitationRepository? invitations;
   final Future<void> Function()? onInvitationsChanged;
+
+  /// Подмена камеры в тесте. По умолчанию открывается [QrScanScreen].
+  final Future<String?> Function(BuildContext context)? openQrScan;
 
   /// Загрузка групп текущей сессии после записи членства.
   /// true — список этого пользователя записан.
@@ -30,10 +39,13 @@ class InvitationsScreen extends StatefulWidget {
 
 class _InvitationsScreenState extends State<InvitationsScreen> {
   final _payloadController = TextEditingController();
+  String? _qrError;
   var _loadingSaved = false;
   var _saved = const <SavedGroupInvitation>[];
   String? _joiningId;
   String? _boundSession;
+  var _claimBusy = false;
+  var _claimTicket = 0;
 
   @override
   void initState() {
@@ -61,7 +73,7 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
     }
   }
 
-  /// Смена UID на открытом экране. Маршрут при этом не закрывается.
+  /// Смена UID на открытом экране. Экран подтверждения вступления закрывается.
   void _onSessionEpoch() {
     if (!mounted) {
       return;
@@ -72,9 +84,13 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
     }
     _boundSession = current;
     ScaffoldMessenger.of(context).clearSnackBars();
+    _claimTicket++;
+    _closeJoinConfirmation();
     setState(() {
       _saved = const [];
       _joiningId = null;
+      _claimBusy = false;
+      _qrError = null;
       _loadingSaved = current != null && widget.invitations != null;
     });
     if (current != null) {
@@ -82,42 +98,46 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
     }
   }
 
-  Future<void> _loadSaved({
+  /// false — список этой сессии не записан в экран.
+  Future<bool> _loadSaved({
     bool reportErrors = true,
     String? forUser,
     int? generation,
   }) async {
     final invitations = widget.invitations;
     if (invitations == null) {
-      return;
+      return false;
     }
     final userId = forUser ?? sessionUserId;
     final epoch = generation ?? sessionEpoch.value;
     if (userId == null || !_sameSession(userId, epoch)) {
-      return;
+      return false;
     }
     try {
       final rows = await invitations.listSaved();
       if (!_sameSession(userId, epoch)) {
-        return;
+        return false;
       }
       setState(() {
         _saved = rows;
         _loadingSaved = false;
       });
+      return true;
     } on PostgrestException catch (error) {
       if (!_sameSession(userId, epoch)) {
-        return;
+        return false;
       }
       setState(() => _loadingSaved = false);
       if (reportErrors) {
         _showSnackBar(error.message);
       }
+      return false;
     } catch (_) {
       if (!_sameSession(userId, epoch)) {
-        return;
+        return false;
       }
       setState(() => _loadingSaved = false);
+      return false;
     }
   }
 
@@ -126,47 +146,150 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
     if (invitations == null || _joiningId != null) {
       return;
     }
+    final existing = GroupsStore.instance.groupById(invitation.groupId);
+    if (existing != null && existing.currentUserIsActiveMember) {
+      _showSnackBar('Вы уже участвуете в этой группе');
+      return;
+    }
+
+    final preview = _previewGroupForSaved(invitation);
+    if (preview.isFinished) {
+      _showSnackBar('В эту группу уже нельзя вступить');
+      return;
+    }
+
     final joinedAs = sessionUserId;
     final generation = sessionEpoch.value;
     final savedBefore = _saved;
-    setState(() => _joiningId = invitation.savedInvitationId);
-    try {
-      final result = await invitations.acceptSaved(invitation.savedInvitationId);
-      if (!_sameSession(joinedAs, generation)) {
-        return;
-      }
-      if (result == null) {
-        _showSnackBar('Приглашение недоступно');
-        return;
-      }
-      final listUpdated = await _reloadGroups();
-      if (!_sameSession(joinedAs, generation)) {
-        return;
-      }
-      await _refreshInvitationViews(joinedAs, generation);
-      if (!_sameSession(joinedAs, generation)) {
-        return;
-      }
-      if (!listUpdated) {
-        _showReloadProblem(joinedAs, generation);
-        return;
-      }
-      if (result.membershipResult == MembershipResult.joined) {
-        _showSnackBar('Вы вступили в группу');
-        return;
-      }
-      _showSnackBar('Вы уже участвуете в этой группе');
-    } on PostgrestException catch (error) {
-      if (!_sameSession(joinedAs, generation)) {
-        return;
-      }
-      setState(() => _saved = savedBefore);
-      _showSnackBar(error.message);
-    } finally {
-      if (_sameSession(joinedAs, generation)) {
-        setState(() => _joiningId = null);
-      }
+    var listUpdated = true;
+
+    final joined = await _openJoin(
+      group: preview,
+      onJoin: (name, avatarId) async {
+        // Локальный профиль обновляется сразу. После acceptSaved имя и аватар
+        // пишутся в memberships через set_membership_identity.
+        final userId = joinedAs;
+        if (userId != null) {
+          try {
+            await UserProfileStore.instance.saveProfile(
+              UserProfile(
+                userId: userId,
+                displayName: name,
+                avatarId: avatarId,
+              ),
+            );
+          } catch (_) {}
+        }
+        setState(() => _joiningId = invitation.savedInvitationId);
+        try {
+          final result = await invitations.acceptSaved(
+            invitation.savedInvitationId,
+          );
+          if (!_sameSession(joinedAs, generation)) {
+            _closeJoinConfirmation();
+            return InvitationAcceptResult.notPending;
+          }
+          if (result == null) {
+            return InvitationAcceptResult.missingGroup;
+          }
+          if (result.membershipResult == MembershipResult.alreadyMember) {
+            await _reloadGroups();
+            if (!_sameSession(joinedAs, generation)) {
+              _closeJoinConfirmation();
+              return InvitationAcceptResult.notPending;
+            }
+            await _refreshInvitationViews(joinedAs, generation);
+            return InvitationAcceptResult.alreadyMember;
+          }
+          final trimmedName = name.trim();
+          final trimmedAvatar = avatarId.trim();
+          if (trimmedName.isNotEmpty && trimmedAvatar.isNotEmpty) {
+            try {
+              await invitations.setMembershipIdentity(
+                groupId: result.groupId,
+                displayName: trimmedName,
+                avatarId: trimmedAvatar,
+              );
+            } on PostgrestException catch (error) {
+              if (_sameSession(joinedAs, generation)) {
+                _showSnackBar(error.message);
+              }
+            } catch (_) {
+              if (_sameSession(joinedAs, generation)) {
+                _showSnackBar('Не удалось сохранить имя и аватар');
+              }
+            }
+          }
+          if (!_sameSession(joinedAs, generation)) {
+            _closeJoinConfirmation();
+            return InvitationAcceptResult.notPending;
+          }
+          try {
+            await GroupsStore.instance.reloadGroup(result.groupId);
+          } catch (_) {}
+          listUpdated = await _reloadGroups();
+          if (!_sameSession(joinedAs, generation)) {
+            _closeJoinConfirmation();
+            return InvitationAcceptResult.notPending;
+          }
+          await _refreshInvitationViews(joinedAs, generation);
+          if (!_sameSession(joinedAs, generation)) {
+            _closeJoinConfirmation();
+            return InvitationAcceptResult.notPending;
+          }
+          return InvitationAcceptResult.joined;
+        } on PostgrestException catch (error) {
+          if (_sameSession(joinedAs, generation)) {
+            setState(() => _saved = savedBefore);
+            _showSnackBar(error.message);
+          }
+          rethrow;
+        } finally {
+          if (_sameSession(joinedAs, generation) && mounted) {
+            setState(() => _joiningId = null);
+          }
+        }
+      },
+    );
+
+    if (!_sameSession(joinedAs, generation) || !mounted) {
+      return;
     }
+    if (joined && !listUpdated) {
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.clearSnackBars();
+      _showReloadProblem(joinedAs, generation);
+    }
+  }
+
+  /// Закрывает экран подтверждения, если он ещё поверх списка приглашений.
+  void _closeJoinConfirmation() {
+    if (!mounted) {
+      return;
+    }
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) {
+      navigator.pop(false);
+    }
+  }
+
+  /// Карточка для экрана подтверждения до появления группы в store.
+  GeoGroup _previewGroupForSaved(SavedGroupInvitation invitation) {
+    return GeoGroup(
+      id: invitation.groupId,
+      name: invitation.groupName,
+      createdAt: invitation.createdAt ?? invitation.startsAt,
+      startsAt: invitation.startsAt,
+      endsAt: invitation.endsAt,
+      members: [
+        GroupMember(
+          id: invitation.organizerDisplayName,
+          name: invitation.organizerDisplayName,
+          role: MemberRole.organizer,
+          status: MembershipStatus.active,
+        ),
+      ],
+    );
   }
 
   /// Сессия и её поколение те же, что начали операцию.
@@ -257,7 +380,58 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
     }
     setState(() {
       _payloadController.text = pasted;
+      _qrError = null;
     });
+  }
+
+  Future<void> _scanQr() async {
+    final server = widget.invitations != null;
+    if (server && _claimBusy) {
+      return;
+    }
+    final previous = _payloadController.text;
+    final startedAs = sessionUserId;
+    final epoch = sessionEpoch.value;
+    final ticket = server ? ++_claimTicket : _claimTicket;
+    if (server) {
+      setState(() => _claimBusy = true);
+    }
+    try {
+      final opener = widget.openQrScan ?? _openQrScanner;
+      final raw = await opener(context);
+      if (!mounted || raw == null || ticket != _claimTicket) {
+        return;
+      }
+      if (server && !_sameSession(startedAs, epoch)) {
+        return;
+      }
+      final id = parseInviteQrPayload(raw);
+      if (id == null) {
+        setState(() => _qrError = 'Это не приглашение Qunora');
+        return;
+      }
+      if (_payloadController.text != previous) {
+        return;
+      }
+      final link = parseGroupInvitePayload(raw.trim()) != null
+          ? raw.trim()
+          : groupInviteUrl(id);
+      setState(() {
+        _qrError = null;
+        _payloadController.text = link;
+      });
+      await _applyPayload(startedAs, epoch);
+    } finally {
+      if (server && mounted && ticket == _claimTicket) {
+        setState(() => _claimBusy = false);
+      }
+    }
+  }
+
+  Future<String?> _openQrScanner(BuildContext context) {
+    return Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (context) => const QrScanScreen()),
+    );
   }
 
   void _showSnackBar(String message, {VoidCallback? onRetry}) {
@@ -274,6 +448,28 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
   }
 
   Future<void> _claimPayload() async {
+    if (widget.invitations == null) {
+      await _claimLocal();
+      return;
+    }
+    if (_claimBusy) {
+      return;
+    }
+    final startedAs = sessionUserId;
+    final epoch = sessionEpoch.value;
+    final ticket = ++_claimTicket;
+    setState(() => _claimBusy = true);
+    try {
+      await _applyPayload(startedAs, epoch);
+    } finally {
+      if (mounted && ticket == _claimTicket) {
+        setState(() => _claimBusy = false);
+      }
+    }
+  }
+
+  /// Локальные группы без серверного репозитория. Боевой экран сюда не попадает.
+  Future<void> _claimLocal() async {
     final payload = _payloadController.text;
     final inspection = GroupsStore.instance.inspectQrInvitation(payload);
     final group = inspection.group;
@@ -301,6 +497,112 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
     if (joined && mounted) {
       setState(() => _payloadController.clear());
     }
+  }
+
+  Future<void> _applyPayload(String? startedAs, int epoch) async {
+    final repository = widget.invitations;
+    if (repository == null) {
+      await _claimLocal();
+      return;
+    }
+    if (startedAs == null) {
+      if (_sameSession(startedAs, epoch)) {
+        _showSnackBar(messageForQrInviteClaim(QrInviteClaimResult.unavailable));
+      }
+      return;
+    }
+    final submitted = _payloadController.text;
+    final token = groupInviteTokenFromText(submitted);
+    if (token == null) {
+      if (_sameSession(startedAs, epoch)) {
+        _showSnackBar(_unrecognizedInviteMessage(submitted));
+      }
+      return;
+    }
+    final result = await saveResolvedGroupInvite(
+      repository: repository,
+      token: token,
+      stillCurrent: () => _sameSession(startedAs, epoch),
+    );
+    if (!_sameSession(startedAs, epoch) ||
+        result.status == SavedInviteStatus.stale) {
+      return;
+    }
+    if (!result.isSaved) {
+      if (result.message != null) {
+        _showSnackBar(result.message!);
+      }
+      return;
+    }
+    final listed = await _loadSaved(
+      reportErrors: false,
+      forUser: startedAs,
+      generation: epoch,
+    );
+    if (!_sameSession(startedAs, epoch)) {
+      return;
+    }
+    if (!listed) {
+      _clearSubmittedLink(submitted);
+      _showListRefreshProblem(startedAs, epoch);
+      return;
+    }
+    try {
+      await widget.onInvitationsChanged?.call();
+    } catch (_) {}
+    if (!_sameSession(startedAs, epoch)) {
+      return;
+    }
+    _clearSubmittedLink(submitted);
+    _showSnackBar('Приглашение добавлено в список.');
+  }
+
+  void _clearSubmittedLink(String submitted) {
+    if (_payloadController.text != submitted) {
+      return;
+    }
+    setState(() => _payloadController.clear());
+  }
+
+  void _showListRefreshProblem(String? userId, int generation) {
+    _showSnackBar(
+      'Приглашение сохранено, но список не обновился.',
+      onRetry: () {
+        if (!_sameSession(userId, generation)) {
+          return;
+        }
+        unawaited(_retryInviteList(userId, generation));
+      },
+    );
+  }
+
+  /// Повторяет только загрузку списка. save ещё раз не вызывается.
+  Future<void> _retryInviteList(String? userId, int generation) async {
+    if (!_sameSession(userId, generation)) {
+      return;
+    }
+    final listed = await _loadSaved(
+      reportErrors: false,
+      forUser: userId,
+      generation: generation,
+    );
+    if (!_sameSession(userId, generation)) {
+      return;
+    }
+    if (listed) {
+      return;
+    }
+    _showListRefreshProblem(userId, generation);
+  }
+
+  String _unrecognizedInviteMessage(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri != null &&
+        (isMalformedGroupInviteLink(uri) ||
+            parseInviteQrPayload(raw) != null)) {
+      return 'Не удалось распознать приглашение';
+    }
+    return 'Это не приглашение Qunora';
   }
 
   Future<bool> _openJoin({
@@ -386,8 +688,8 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
             Text('Получить приглашение по коду', style: textTheme.titleMedium),
             const SizedBox(height: 8),
             Text(
-              'Вставьте данные из QR-кода приглашения. '
-              'Сканирование камерой будет добавлено позднее.',
+              'Вставьте ссылку приглашения или отсканируйте QR-код. '
+              'В группу вы вступите только после подтверждения.',
               style: textTheme.bodyMedium?.copyWith(
                 color: colorScheme.onSurfaceVariant,
               ),
@@ -395,6 +697,7 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
             const SizedBox(height: 12),
             TextField(
               controller: _payloadController,
+              enabled: !_claimBusy,
               minLines: 2,
               maxLines: 4,
               decoration: const InputDecoration(
@@ -403,18 +706,35 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
                 border: OutlineInputBorder(),
               ),
             ),
+            if (_qrError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _qrError!,
+                style: textTheme.bodyMedium?.copyWith(color: colorScheme.error),
+              ),
+            ],
             const SizedBox(height: 4),
             Align(
               alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: _pastePayload,
-                icon: const Icon(Icons.content_paste_outlined),
-                label: const Text('Вставить из буфера'),
+              child: Wrap(
+                spacing: 8,
+                children: [
+                  TextButton.icon(
+                    onPressed: _claimBusy ? null : _pastePayload,
+                    icon: const Icon(Icons.content_paste_outlined),
+                    label: const Text('Вставить из буфера'),
+                  ),
+                  TextButton.icon(
+                    onPressed: _claimBusy ? null : _scanQr,
+                    icon: const Icon(Icons.qr_code_scanner),
+                    label: const Text('Сканировать QR'),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 8),
             FilledButton(
-              onPressed: _claimPayload,
+              onPressed: _claimBusy ? null : _claimPayload,
               child: const Text('Обработать приглашение'),
             ),
             const SizedBox(height: 24),

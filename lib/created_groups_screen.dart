@@ -13,6 +13,7 @@ import 'package:geo_groups/group_repository.dart';
 import 'package:geo_groups/group_schedule_form.dart';
 import 'package:geo_groups/group_screen.dart';
 import 'package:geo_groups/invite_source_sheet.dart';
+import 'package:geo_groups/join_group_route.dart';
 import 'package:geo_groups/phone_auth_screen.dart';
 import 'package:geo_groups/theme/app_theme.dart';
 import 'package:geo_groups/user_profile.dart';
@@ -170,6 +171,8 @@ class _CreatedGroupsScreenState extends State<CreatedGroupsScreen>
         name: draft.name,
         startsAt: draft.startsAt,
         endsAt: draft.endsAt,
+        displayName: draft.creatorDisplayName,
+        avatarId: draft.creatorAvatarId,
       );
     } on PostgrestException catch (error) {
       if (!mounted) {
@@ -192,6 +195,10 @@ class _CreatedGroupsScreenState extends State<CreatedGroupsScreen>
       return;
     }
 
+    final creatorName =
+        draft.creatorDisplayName ?? profile.displayName;
+    final creatorAvatar =
+        draft.creatorAvatarId ?? profile.avatarId;
     final group = GeoGroup(
       id: groupId,
       name: draft.name,
@@ -201,8 +208,8 @@ class _CreatedGroupsScreenState extends State<CreatedGroupsScreen>
       createdByUserId: creatorId,
       members: membersForNewGroup(
         creatorId: creatorId,
-        creatorName: profile.displayName,
-        creatorAvatarId: profile.avatarId,
+        creatorName: creatorName,
+        creatorAvatarId: creatorAvatar,
       ),
     );
     GroupsStore.instance.addGroup(group);
@@ -414,11 +421,15 @@ class _GroupDraft {
     required this.name,
     required this.startsAt,
     required this.endsAt,
+    this.creatorDisplayName,
+    this.creatorAvatarId,
   });
 
   final String name;
   final DateTime startsAt;
   final DateTime? endsAt;
+  final String? creatorDisplayName;
+  final String? creatorAvatarId;
 }
 
 class _NewGroupSheet extends StatefulWidget {
@@ -435,6 +446,8 @@ class _NewGroupSheetState extends State<_NewGroupSheet> {
   DateTime? _endDate;
   TimeOfDay? _endTime;
   bool _indefinite = false;
+  String? _creatorDisplayName;
+  String? _creatorAvatarId;
 
   @override
   void initState() {
@@ -442,6 +455,21 @@ class _NewGroupSheetState extends State<_NewGroupSheet> {
     final start = _roundedFutureStart(DateTime.now());
     _startDate = DateTime(start.year, start.month, start.day);
     _startTime = TimeOfDay(hour: start.hour, minute: start.minute);
+  }
+
+  Future<void> _editCreatorIdentity() async {
+    final chosen = await openMembershipIdentityEditor(
+      context: context,
+      initialDisplayName: _creatorDisplayName,
+      initialAvatarId: _creatorAvatarId,
+    );
+    if (!mounted || chosen == null) {
+      return;
+    }
+    setState(() {
+      _creatorDisplayName = chosen.displayName;
+      _creatorAvatarId = chosen.avatarId;
+    });
   }
 
   @override
@@ -552,6 +580,8 @@ class _NewGroupSheetState extends State<_NewGroupSheet> {
         name: _nameController.text.trim(),
         startsAt: _startsAt,
         endsAt: _indefinite ? null : _endsAt,
+        creatorDisplayName: _creatorDisplayName,
+        creatorAvatarId: _creatorAvatarId,
       ),
     );
   }
@@ -562,6 +592,8 @@ class _NewGroupSheetState extends State<_NewGroupSheet> {
     final colorScheme = Theme.of(context).colorScheme;
     final endsAt = _endsAt;
     final issue = _formIssue();
+    final organizerName = _creatorDisplayName ?? groupActorName;
+    final organizerAvatar = _creatorAvatarId;
 
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
@@ -655,10 +687,20 @@ class _NewGroupSheetState extends State<_NewGroupSheet> {
             const SizedBox(height: 4),
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: CircleAvatar(
-                child: Text(memberInitials(groupActorName)),
+              leading: organizerAvatar == null
+                  ? CircleAvatar(
+                      child: Text(memberInitials(organizerName)),
+                    )
+                  : ProfileAvatar(
+                      avatarId: organizerAvatar,
+                      displayName: organizerName,
+                    ),
+              title: Text('$organizerName — организатор'),
+              trailing: IconButton(
+                tooltip: 'Изменить имя и аватар в этой группе',
+                icon: const Icon(Icons.edit_outlined),
+                onPressed: _editCreatorIdentity,
               ),
-              title: Text('$groupActorName — организатор'),
             ),
             const SizedBox(height: 20),
             Row(

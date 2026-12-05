@@ -227,7 +227,7 @@ void main() {
 
       SharedPreferences.setMockInitialValues({});
       expect(find.text('Получить приглашение по коду'), findsOneWidget);
-      expect(find.text('Сканировать QR'), findsNothing);
+      expect(find.text('Сканировать QR'), findsOneWidget);
       await tester.enterText(
         find.byType(TextField),
         buildGroupInvitePayload(group),
