@@ -7,6 +7,7 @@ import 'package:geo_groups/current_location_provider.dart';
 import 'package:geo_groups/foreground_location_sharing.dart';
 import 'package:geo_groups/geo_coordinate.dart';
 import 'package:geo_groups/geo_group.dart';
+import 'package:geo_groups/group_map_screen.dart';
 import 'package:geo_groups/group_screen.dart';
 import 'package:geo_groups/location_repository.dart';
 import 'package:geo_groups/location_sharing_coordinator.dart';
@@ -1090,6 +1091,57 @@ void main() {
     expect(locations.loads, 0);
     expect(locations.watches, 0);
     expect(find.text('Расстояние от вас'), findsNothing);
+  });
+
+  testWidgets('tapping a peer opens the map focused on that member', (
+    tester,
+  ) async {
+    final now = DateTime.now();
+    final group = _activeGroup(
+      now: now,
+      locations: [
+        _location(sessionUserId!, 55.75, 37.62, now),
+        _location('maria', 55.753, 37.62, now),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupScreen(group: group, now: now),
+      ),
+    );
+
+    await tester.tap(find.text('Мария'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(GroupMapScreen), findsOneWidget);
+    expect(
+      tester.widget<GroupMapScreen>(find.byType(GroupMapScreen)).focusMemberId,
+      'maria',
+    );
+  });
+
+  testWidgets('tapping the current user does not open the map', (tester) async {
+    final now = DateTime.now();
+    final group = _activeGroup(
+      now: now,
+      locations: [
+        _location(sessionUserId!, 55.75, 37.62, now),
+        _location('maria', 55.753, 37.62, now),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupScreen(group: group, now: now),
+      ),
+    );
+
+    await tester.tap(find.text('Вы'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(GroupMapScreen), findsNothing);
+    expect(find.byType(GroupScreen), findsOneWidget);
   });
 }
 
