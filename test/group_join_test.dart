@@ -461,6 +461,11 @@ void main() {
   testWidgets('group roster shows the avatar chosen at joining', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(800, 2000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     final now = DateTime.now();
     final group = addGroup(
       id: 'roster-avatar',
@@ -484,6 +489,7 @@ void main() {
 
     await tester.pumpWidget(MaterialApp(home: GroupScreen(group: group)));
 
+    await tester.scrollUntilVisible(find.text('В походе'), 80);
     final joined = _avatarInRow(tester, 'В походе');
     expect(joined.displayName, 'В походе');
     expect(joined.avatarId, 'blue_face');
@@ -495,6 +501,7 @@ void main() {
       findsOneWidget,
     );
 
+    await tester.scrollUntilVisible(find.text('Старый'), 80);
     final legacy = _avatarInRow(tester, 'Старый');
     expect(legacy.displayName, 'Старый');
     expect(legacy.avatarId, defaultAvatarId);

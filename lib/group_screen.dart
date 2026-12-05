@@ -9,8 +9,10 @@ import 'package:geo_groups/geo_coordinate.dart';
 import 'package:geo_groups/geo_group.dart';
 import 'package:geo_groups/group_map_screen.dart';
 import 'package:geo_groups/group_repository.dart';
+import 'package:geo_groups/group_invitation_repository.dart';
 import 'package:geo_groups/group_status_style.dart';
 import 'package:geo_groups/group_status_text.dart';
+import 'package:geo_groups/invite_source_sheet.dart';
 import 'package:geo_groups/location_repository.dart';
 import 'package:geo_groups/map_time_format.dart';
 import 'package:geo_groups/member_distance.dart';
@@ -715,6 +717,11 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
         .where((member) => member.status == MembershipStatus.invited)
         .toList();
     final now = _now();
+    final finished =
+        group.endedAt != null ||
+        group.endedByOrganizer ||
+        (group.endsAt != null && !now.isBefore(group.endsAt!));
+    final canInvite = !finished && group.currentUserIsActiveMember;
 
     return Scaffold(
       appBar: AppBar(
@@ -791,7 +798,7 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
           ],
         ),
       ),
-      bottomNavigationBar: mapAvailable || canCancel || canLeave
+      bottomNavigationBar: mapAvailable || canCancel || canLeave || canInvite
           ? SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
@@ -799,14 +806,26 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (mapAvailable)
+                    if (canInvite)
+                      OutlinedButton.icon(
+                        onPressed: () => showGroupInviteOptions(
+                          context: context,
+                          group: group,
+                          invitations: defaultGroupInvitationRepository(),
+                        ),
+                        icon: const Icon(Icons.qr_code),
+                        label: const Text('Пригласить в группу'),
+                      ),
+                    if (mapAvailable) ...[
+                      if (canInvite) const SizedBox(height: 12),
                       FilledButton.icon(
                         onPressed: () => _openMap(),
                         icon: const Icon(Icons.map),
                         label: const Text('Открыть карту'),
                       ),
+                    ],
                     if (canEnd || canCancel || canLeave) ...[
-                      if (mapAvailable) const SizedBox(height: 12),
+                      if (mapAvailable || canInvite) const SizedBox(height: 12),
                       OutlinedButton.icon(
                         onPressed: _isLeaving || _isEnding
                             ? null

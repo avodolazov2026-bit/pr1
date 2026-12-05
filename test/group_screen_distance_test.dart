@@ -16,6 +16,13 @@ import 'package:geo_groups/member_distance.dart';
 
 import 'fake_location_device.dart';
 
+void _ensureTallView(WidgetTester tester) {
+  tester.view.physicalSize = const Size(800, 2000);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+}
+
 void main() {
   setUp(() {
     readSessionUserId = () => 'fixture-user';
@@ -405,6 +412,7 @@ void main() {
   testWidgets('sessionEpoch user change clears coords without widget.group fallback', (
     tester,
   ) async {
+    _ensureTallView(tester);
     final now = DateTime.now();
     final updates = StreamController<LocationFix>.broadcast();
     addTearDown(updates.close);
@@ -579,6 +587,7 @@ void main() {
   testWidgets('pending location applies after roster gains the member', (
     tester,
   ) async {
+    _ensureTallView(tester);
     final now = DateTime.now();
     final storeGroup = GeoGroup(
       id: 'distance-roster',
@@ -638,6 +647,7 @@ void main() {
   testWidgets('pending before UID change is dropped when member appears later', (
     tester,
   ) async {
+    _ensureTallView(tester);
     final now = DateTime.utc(2026, 6, 1, 12);
     final epochBefore = sessionEpoch.value;
     final group = GeoGroup(
@@ -1096,6 +1106,7 @@ void main() {
   testWidgets('tapping a peer opens the map focused on that member', (
     tester,
   ) async {
+    _ensureTallView(tester);
     final now = DateTime.now();
     final group = _activeGroup(
       now: now,
@@ -1111,7 +1122,9 @@ void main() {
       ),
     );
 
-    await tester.tap(find.text('Мария'));
+    final peer = find.text('Мария');
+    await tester.scrollUntilVisible(peer, 80);
+    await tester.tap(peer);
     await tester.pumpAndSettle();
 
     expect(find.byType(GroupMapScreen), findsOneWidget);
