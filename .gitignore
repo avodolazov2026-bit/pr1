@@ -62,3 +62,9 @@ android_log.txt
 # локальные отчёты и тестовая обвязка
 *-diff.txt
 *-review.txt
+
+# local review notes
+*_review.txt
+*_log.txt
+*_diff.txt
+distance_test_review.txt
