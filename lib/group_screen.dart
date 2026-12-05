@@ -10,6 +10,7 @@ import 'package:geo_groups/geo_group.dart';
 import 'package:geo_groups/group_map_screen.dart';
 import 'package:geo_groups/group_repository.dart';
 import 'package:geo_groups/group_status_style.dart';
+import 'package:geo_groups/group_status_text.dart';
 import 'package:geo_groups/location_repository.dart';
 import 'package:geo_groups/map_time_format.dart';
 import 'package:geo_groups/member_distance.dart';
@@ -222,20 +223,19 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
     _scheduleTimer = null;
     final group = _displayGroup;
     final now = _now();
-    Duration? delay;
-    if (now.isBefore(group.startsAt)) {
-      delay = group.startsAt.difference(now);
-    } else {
-      final endsAt = group.endsAt;
-      if (endsAt != null && now.isBefore(endsAt)) {
-        delay = endsAt.difference(now);
-      }
-    }
-    if (delay == null) {
+    final active = group.endedAt == null && !group.endedByOrganizer;
+    final boundary = now.isBefore(group.startsAt)
+        ? group.startsAt
+        : group.endsAt;
+    if (!active || boundary == null) {
       return;
     }
-    if (delay.isNegative) {
-      delay = Duration.zero;
+    var delay = boundary.difference(now);
+    if (delay.isNegative || delay == Duration.zero) {
+      return;
+    }
+    if (delay > const Duration(minutes: 1)) {
+      delay = const Duration(minutes: 1);
     }
     _scheduleTimer = Timer(delay, () {
       if (!mounted) {
@@ -732,7 +732,7 @@ class _GroupScreenState extends State<GroupScreen> with WidgetsBindingObserver {
         child: ListView(
           padding: const EdgeInsets.all(24),
           children: [
-            _GroupScheduleBlock(group: group),
+            _GroupScheduleBlock(group: group, now: now),
             if (upcoming) ...[
               const SizedBox(height: 12),
               Text(
@@ -967,15 +967,18 @@ class _OrganizerBadge extends StatelessWidget {
 }
 
 class _GroupScheduleBlock extends StatelessWidget {
-  const _GroupScheduleBlock({required this.group});
+  const _GroupScheduleBlock({required this.group, required this.now});
 
   final GeoGroup group;
+  final DateTime now;
 
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     final colorScheme = Theme.of(context).colorScheme;
     final endsAt = group.endsAt;
+    final statusLine = groupStatusLine(group, now);
+    final endingSoon = statusLine.startsWith('Заканчивается');
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1007,6 +1010,15 @@ class _GroupScheduleBlock extends StatelessWidget {
             ),
             Flexible(child: GroupStatusBadge(group: group)),
           ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          statusLine,
+          style: textTheme.bodyMedium?.copyWith(
+            color: endingSoon
+                ? colorScheme.tertiary
+                : colorScheme.onSurfaceVariant,
+          ),
         ),
         if (group.scheduleStatus == GroupScheduleStatus.finished) ...[
           const SizedBox(height: 12),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:geo_groups/geo_group.dart';
 import 'package:geo_groups/group_status_style.dart';
+import 'package:geo_groups/group_status_text.dart';
 import 'package:geo_groups/theme/app_theme.dart';
 
 class GroupCard extends StatelessWidget {
@@ -68,6 +69,13 @@ class GroupCard extends StatelessWidget {
                             ),
                             const SizedBox(width: 8),
                             GroupStatusBadge(group: group),
+                            const SizedBox(width: 8),
+                            Text(
+                              groupStatusShort(group, DateTime.now()),
+                              style: textTheme.bodySmall?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 8),
