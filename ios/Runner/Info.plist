@@ -37,6 +37,8 @@
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Камера нужна, чтобы считать QR-код приглашения</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Позиция нужна, чтобы показать вас на карте активной группы.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>

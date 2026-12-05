@@ -15,7 +15,37 @@ void notifySharingTargetsChanged() {
   _startedSharing?.onSharingTargetsChanged();
 }
 
+/// Тот же GPS-поток, что уже открыт для передачи. Не создаёт вторую подписку.
+///
+/// null, если [ForegroundLocationSharing] ещё не запущен. Отмена слушателя
+/// карты не останавливает передачу на сервер.
+Stream<LocationFix>? activeSharingPositionFixes() {
+  return _startedSharing?.positionFixes;
+}
+
+/// Есть ли слушатели fan-out у текущего [ForegroundLocationSharing].
+@visibleForTesting
+bool activeSharingFanOutHasListener() {
+  return _startedSharing?._positionFixes.hasListener ?? false;
+}
+
+/// Карта подписывается, чтобы подключиться к fan-out после позднего [start].
+void addSharingStartedListener(void Function() listener) {
+  _sharingStartedListeners.add(listener);
+}
+
+void removeSharingStartedListener(void Function() listener) {
+  _sharingStartedListeners.remove(listener);
+}
+
 ForegroundLocationSharing? _startedSharing;
+final List<void Function()> _sharingStartedListeners = <void Function()>[];
+
+void _emitSharingStarted() {
+  for (final listener in List<void Function()>.of(_sharingStartedListeners)) {
+    listener();
+  }
+}
 
 /// Держит GPS-поток, пока есть активная группа и процесс приложения жив.
 ///
@@ -36,6 +66,7 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
   final DateTime Function() _now;
 
   StreamSubscription<LocationFix>? _positions;
+  final _positionFixes = StreamController<LocationFix>.broadcast();
   Timer? _boundaryTimer;
   Future<void>? _evaluation;
   var _generation = 0;
@@ -52,6 +83,9 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
   var _requestedThisResume = false;
   var _askedForBackground = false;
 
+  /// Зеркало фиксаций из уже открытого [watchPositions], без повторного upsert.
+  Stream<LocationFix> get positionFixes => _positionFixes.stream;
+
   /// Подписывается на жизненный цикл. Новый поток открывается только на экране.
   void start() {
     if (_observing || _disposed) {
@@ -60,6 +94,8 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
     _observing = true;
     _startedSharing = this;
     WidgetsBinding.instance.addObserver(this);
+    // Карты без GPS-fallback подключаются к fan-out до открытия _positions.
+    _emitSharingStarted();
     final state = WidgetsBinding.instance.lifecycleState;
     if (state == null) {
       return;
@@ -133,6 +169,9 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
     _confirmTicket++;
     _stopStream();
     _boundaryTimer?.cancel();
+    if (!_positionFixes.isClosed) {
+      _positionFixes.close();
+    }
     if (identical(_startedSharing, this)) {
       _startedSharing = null;
     }
@@ -229,6 +268,9 @@ class ForegroundLocationSharing extends WidgetsBindingObserver {
         (fix) {
           if (listenId != _listenId) {
             return;
+          }
+          if (_usable(fix) && !_positionFixes.isClosed) {
+            _positionFixes.add(fix);
           }
           _onFix(fix);
         },

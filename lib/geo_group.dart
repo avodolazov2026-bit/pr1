@@ -58,6 +58,33 @@ String? get sessionUserId {
   return id;
 }
 
+/// Строки groups + memberships для [GroupsStore.reloadGroup].
+typedef GroupReloadRows = ({
+  List<Map<String, dynamic>> groupRows,
+  List<Map<String, dynamic>> membershipRows,
+});
+
+/// Подмена только в тестах. Боевой код читает Supabase.
+Future<GroupReloadRows> Function(String groupId) fetchGroupReload =
+    _fetchGroupReloadFromSupabase;
+
+Future<GroupReloadRows> _fetchGroupReloadFromSupabase(String groupId) async {
+  final groupRows = await Supabase.instance.client
+      .from('groups')
+      .select(
+        'id,name,creator_id,created_at,starts_at,ends_at,ended_at,ended_by_user_id',
+      )
+      .eq('id', groupId);
+  final membershipRows = await Supabase.instance.client
+      .from('memberships')
+      .select('group_id,user_id,role,status,display_name,avatar_id')
+      .eq('group_id', groupId);
+  return (
+    groupRows: _asRowMaps(groupRows),
+    membershipRows: _asRowMaps(membershipRows),
+  );
+}
+
 /// UID сессии. Пустая строка, если сессии нет.
 String get groupActorUserId => sessionUserId ?? '';
 
@@ -111,6 +138,9 @@ class GroupMember {
 
   /// Имя, выбранное для этой группы. Не следует за последующими правками профиля.
   String name;
+
+  /// Имя для UI: уже после coalesce membership.display_name.
+  String get displayName => name;
 
   /// Аватар, выбранный для этой группы.
   String avatarId;
@@ -427,9 +457,15 @@ class GroupsStore with ChangeNotifier {
   final List<GroupInvitation> invitations = <GroupInvitation>[];
   int _sequence = 0;
   int _loadGeneration = 0;
+  int _reloadTicketSeq = 0;
+  final Map<String, int> _reloadTicketByGroupId = <String, int>{};
   bool _groupsLoaded = false;
 
   bool get groupsLoaded => _groupsLoaded;
+
+  /// Число незавершённых reload-токенов. Только для тестов.
+  @visibleForTesting
+  int get debugReloadTicketCount => _reloadTicketByGroupId.length;
 
   /// Номер загрузки. Результат применяют, только если номер не сменился.
   int beginLoad() {
@@ -442,6 +478,7 @@ class GroupsStore with ChangeNotifier {
   /// Сбрасывает группы предыдущей сессии. Демо-выбор не трогает.
   void clear() {
     _loadGeneration += 1;
+    _reloadTicketByGroupId.clear();
     groups.clear();
     invitations.clear();
     loadedAccountUserId = null;
@@ -466,6 +503,7 @@ class GroupsStore with ChangeNotifier {
   ///
   /// Слушатели узнают о публикации сразу, без паузы приложения.
   void replaceGroups(List<GeoGroup> next) {
+    _reloadTicketByGroupId.clear();
     groups
       ..clear()
       ..addAll(next);
@@ -503,35 +541,96 @@ class GroupsStore with ChangeNotifier {
   }
 
   /// Перечитывает одну группу и её членства и записывает их в уже лежащую модель.
+  ///
+  /// Если группы нет в store **в начале** запроса — сразу
+  /// [GroupRequestException] «Группа не найдена», сеть не вызывается.
+  /// Устаревший ответ (смена сессии/поколения/токена/экземпляра) отбрасывается
+  /// без [notifyListeners]; ошибка загрузки устаревшего запроса глотается.
+  /// Пустой актуальный `groupRows` — throw «Группа не найдена» для текущего запроса.
+  /// Свой ticket снимается в `finally` при любом исходе (в т.ч. исключение из
+  /// [_applyServerGroup]); ticket другого запроса не трогается.
+  ///
+  /// [_applyServerGroup] может успеть изменить имя/даты до ошибки или раннего
+  /// return по пустым memberships — атомарности нет.
   Future<void> reloadGroup(String groupId) async {
-    final groupRows = await Supabase.instance.client
-        .from('groups')
-        .select(
-          'id,name,creator_id,created_at,starts_at,ends_at,ended_at,ended_by_user_id',
-        )
-        .eq('id', groupId);
-    final membershipRows = await Supabase.instance.client
-        .from('memberships')
-        .select('group_id,user_id,role,status,display_name')
-        .eq('group_id', groupId);
-    final group = groupById(groupId);
-    final row = _firstRow(_asRowMaps(groupRows));
-    if (group == null || row == null) {
+    final target = groupById(groupId);
+    if (target == null) {
       throw const GroupRequestException('Группа не найдена');
     }
-    _applyServerGroup(group, row, _asRowMaps(membershipRows));
-    notifyListeners();
+    final generation = _loadGeneration;
+    final epoch = sessionEpoch.value;
+    final sessionUser = sessionUserId;
+    final ticket = ++_reloadTicketSeq;
+    _reloadTicketByGroupId[groupId] = ticket;
+
+    try {
+      final data = await fetchGroupReload(groupId);
+
+      if (!_reloadRequestCurrent(
+        groupId: groupId,
+        target: target,
+        generation: generation,
+        epoch: epoch,
+        sessionUser: sessionUser,
+        ticket: ticket,
+      )) {
+        return;
+      }
+
+      final row = _firstRow(data.groupRows);
+      if (row == null) {
+        throw const GroupRequestException('Группа не найдена');
+      }
+      _applyServerGroup(target, row, data.membershipRows);
+      notifyListeners();
+    } catch (_) {
+      if (!_reloadRequestCurrent(
+        groupId: groupId,
+        target: target,
+        generation: generation,
+        epoch: epoch,
+        sessionUser: sessionUser,
+        ticket: ticket,
+      )) {
+        return;
+      }
+      rethrow;
+    } finally {
+      _releaseReloadTicket(groupId, ticket);
+    }
+  }
+
+  bool _reloadRequestCurrent({
+    required String groupId,
+    required GeoGroup target,
+    required int generation,
+    required int epoch,
+    required String? sessionUser,
+    required int ticket,
+  }) {
+    return isCurrentLoad(generation) &&
+        sessionEpoch.value == epoch &&
+        sessionUserId == sessionUser &&
+        _reloadTicketByGroupId[groupId] == ticket &&
+        identical(groupById(groupId), target);
+  }
+
+  /// Снимает токен, только если он всё ещё принадлежит этому запросу.
+  void _releaseReloadTicket(String groupId, int ticket) {
+    if (_reloadTicketByGroupId[groupId] == ticket) {
+      _reloadTicketByGroupId.remove(groupId);
+    }
   }
 
   bool _supabaseIsInitialized() {
-  try {
-    return Supabase.instance.isInitialized;
-  } catch (_) {
-    return false;
+    try {
+      return Supabase.instance.isInitialized;
+    } catch (_) {
+      return false;
+    }
   }
-}
 
-/// Сначала завершает группу локально, затем вызывает public.end_group.
+  /// Сначала завершает группу локально, затем вызывает public.end_group.
   /// При ошибке RPC локальная отметка снимается и ошибка пробрасывается.
   Future<bool> endGroupAsync(String groupId) async {
     final group = groupById(groupId);
@@ -729,6 +828,7 @@ class GroupsStore with ChangeNotifier {
         GroupMember(
           id: userId,
           name: 'Вы',
+          role: MemberRole.participant,
           status: MembershipStatus.invited,
         ),
       );
@@ -877,22 +977,38 @@ class GroupsStore with ChangeNotifier {
         ? defaultAvatarId
         : avatarId;
     invitation.status = InvitationStatus.accepted;
+    final role = invitation.inviteeId == group.createdByUserId
+        ? MemberRole.organizer
+        : MemberRole.participant;
+    final joinedMember = GroupMember(
+      id: invitation.inviteeId,
+      name: resolvedName,
+      avatarId: resolvedAvatar,
+      role: role,
+      status: MembershipStatus.active,
+      distanceMeters: member?.distanceMeters,
+    );
     if (member == null) {
-      group.members.add(
-        GroupMember(
-          id: invitation.inviteeId,
-          name: resolvedName,
-          avatarId: resolvedAvatar,
-          status: MembershipStatus.active,
-        ),
-      );
+      group.members.add(joinedMember);
     } else if (member.status == MembershipStatus.invited) {
-      member
-        ..name = resolvedName
-        ..avatarId = resolvedAvatar
-        ..status = MembershipStatus.active;
+      final index = group.members.indexOf(member);
+      group.members[index] = joinedMember;
     }
+    _readRosterAfterJoin(group.id);
     return InvitationAcceptResult.joined;
+  }
+
+  /// Локальная строка нужна сразу. Если сервер доступен, состав заменяется
+  /// строками memberships, включая роль организатора.
+  void _readRosterAfterJoin(String groupId) {
+    if (_useLocalGroupRepository || !_supabaseIsInitialized()) {
+      return;
+    }
+    Future<void>(() async {
+      try {
+        await reloadGroup(groupId);
+      } catch (_) {}
+    });
   }
 
   void declineInvitation(GroupInvitation invitation) {
@@ -1203,6 +1319,9 @@ Map<String, dynamic>? _firstRow(List<Map<String, dynamic>> rows) {
   return rows.first;
 }
 
+/// Пишет поля группы и состав in-place. Не атомарно: имя и даты могут
+/// обновиться до обработки memberships; при пустых memberships members
+/// не меняются, а расписание уже записано.
 void _applyServerGroup(
   GeoGroup group,
   Map<String, dynamic> row,
@@ -1236,13 +1355,16 @@ void _applyServerGroup(
       }
     }
     final displayName = membership['display_name'];
+    final avatarId = membership['avatar_id'];
     nextMembers.add(
       GroupMember(
         id: id,
         name: displayName is String && displayName.trim().isNotEmpty
             ? displayName.trim()
             : previous?.name ?? 'Участник',
-        avatarId: previous?.avatarId ?? defaultAvatarId,
+        avatarId: avatarId is String && avatarId.trim().isNotEmpty
+            ? avatarId.trim()
+            : previous?.avatarId ?? '',
         role: membership['role'] == 'organizer'
             ? MemberRole.organizer
             : MemberRole.participant,
@@ -1284,9 +1406,7 @@ void _logGroupRpc(Object error, StackTrace stackTrace) {
     return;
   }
   if (error is PostgrestException) {
-    debugPrint(
-      'end_group failed: code=${error.code} message=${error.message}',
-    );
+    debugPrint('end_group failed: code=${error.code} message=${error.message}');
     return;
   }
   debugPrint('end_group failed: ${error.runtimeType}: $error');

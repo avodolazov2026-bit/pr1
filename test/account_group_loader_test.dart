@@ -36,87 +36,96 @@ void main() {
     expect(loadedAccountUserId, isNull);
   });
 
-  test('uid change without signedOut clears the previous list immediately', () async {
-    var user = 'account-a';
-    final gate = Completer<void>();
-    final loader = _loader(
-      readUserId: () => user,
-      loadGroups: () async {
-        if (user == 'account-b') {
-          await gate.future;
-          return [_group('group-b')];
-        }
-        return [_group('group-a')];
-      },
-    );
+  test(
+    'uid change without signedOut clears the previous list immediately',
+    () async {
+      var user = 'account-a';
+      final gate = Completer<void>();
+      final loader = _loader(
+        readUserId: () => user,
+        loadGroups: () async {
+          if (user == 'account-b') {
+            await gate.future;
+            return [_group('group-b')];
+          }
+          return [_group('group-a')];
+        },
+      );
 
-    await loader.loadCurrent();
-    expect(GroupsStore.instance.groups.single.id, 'group-a');
+      await loader.loadCurrent();
+      expect(GroupsStore.instance.groups.single.id, 'group-a');
 
-    user = 'account-b';
-    final next = loader.loadCurrent();
-    expect(GroupsStore.instance.groups, isEmpty);
-    expect(loadedAccountUserId, isNull);
+      user = 'account-b';
+      final next = loader.loadCurrent();
+      expect(GroupsStore.instance.groups, isEmpty);
+      expect(loadedAccountUserId, isNull);
 
-    gate.complete();
-    await next;
-    expect(GroupsStore.instance.groups.single.id, 'group-b');
-    expect(loadedAccountUserId, 'account-b');
-  });
+      gate.complete();
+      await next;
+      expect(GroupsStore.instance.groups.single.id, 'group-b');
+      expect(loadedAccountUserId, 'account-b');
+    },
+  );
 
-  test('failed load of the next account does not restore the previous list', () async {
-    var user = 'account-a';
-    final loader = _loader(
-      readUserId: () => user,
-      loadGroups: () async {
-        if (user == 'account-b') {
-          throw StateError('load failed');
-        }
-        return [_group('group-a')];
-      },
-    );
+  test(
+    'failed load of the next account does not restore the previous list',
+    () async {
+      var user = 'account-a';
+      final loader = _loader(
+        readUserId: () => user,
+        loadGroups: () async {
+          if (user == 'account-b') {
+            throw StateError('load failed');
+          }
+          return [_group('group-a')];
+        },
+      );
 
-    await loader.loadCurrent();
-    user = 'account-b';
+      await loader.loadCurrent();
+      user = 'account-b';
 
-    await expectLater(loader.loadCurrent(), throwsStateError);
-    expect(GroupsStore.instance.groups, isEmpty);
-    expect(loadedAccountUserId, isNull);
-  });
+      await expectLater(loader.loadCurrent(), throwsStateError);
+      expect(GroupsStore.instance.groups, isEmpty);
+      expect(loadedAccountUserId, isNull);
+    },
+  );
 
-  test('a late initial response is dropped after the session uid changes', () async {
-    var user = 'account-a';
-    final firstGate = Completer<void>();
-    final secondGate = Completer<void>();
-    var calls = 0;
-    final loader = _loader(
-      readUserId: () => user,
-      loadGroups: () async {
-        calls += 1;
-        if (calls == 1) {
-          await firstGate.future;
-          return [_group('stale')];
-        }
-        await secondGate.future;
-        return [_group('fresh')];
-      },
-    );
+  test(
+    'a late initial response is dropped after the session uid changes',
+    () async {
+      var user = 'account-a';
+      final firstGate = Completer<void>();
+      final secondGate = Completer<void>();
+      var calls = 0;
+      final loader = _loader(
+        readUserId: () => user,
+        loadGroups: () async {
+          calls += 1;
+          if (calls == 1) {
+            await firstGate.future;
+            return [_group('stale')];
+          }
+          await secondGate.future;
+          return [_group('fresh')];
+        },
+      );
 
-    final initial = loader.loadCurrent();
-    user = 'account-b';
-    final next = loader.loadCurrent();
-    expect(GroupsStore.instance.groups, isEmpty);
+      final initial = loader.loadCurrent();
+      user = 'account-b';
+      final next = loader.loadCurrent();
+      expect(GroupsStore.instance.groups, isEmpty);
 
-    firstGate.complete();
-    await initial;
-    expect(GroupsStore.instance.groups, isEmpty);
-    expect(loadedAccountUserId, isNull);
+      firstGate.complete();
+      await initial;
+      expect(GroupsStore.instance.groups, isEmpty);
+      expect(loadedAccountUserId, isNull);
 
-    secondGate.complete();
-    await next;
-    expect(GroupsStore.instance.groups.single.id, 'fresh');
-    expect(loadedAccountUserId, 'account-b');
-  });
+      secondGate.complete();
+      await next;
+      expect(GroupsStore.instance.groups.single.id, 'fresh');
+      expect(loadedAccountUserId, 'account-b');
+    },
+  );
 
   test('token refresh of the same uid keeps the current list', () async {
     var failRefresh = false;
@@ -170,7 +179,10 @@ void main() {
     expect(sessionUserId, uid);
     expect(groupActorUserId, uid);
     expect(GroupMember(id: uid, name: 'Участник').isCurrentUser, isTrue);
-    expect(GroupMember(id: 'someone-else', name: 'Другой').isCurrentUser, isFalse);
+    expect(
+      GroupMember(id: 'someone-else', name: 'Другой').isCurrentUser,
+      isFalse,
+    );
   });
 
   test('an anonymous session uid is the current user', () {
@@ -205,15 +217,197 @@ void main() {
     expect(loadedAccountUserId, isNull);
   });
 
-  test('a failed request follows a session change and publishes the new account', () async {
+  test(
+    'a failed request follows a session change and publishes the new account',
+    () async {
+      var user = 'account-a';
+      final gate = Completer<void>();
+      final loader = _loader(
+        readUserId: () => user,
+        loadGroups: () async {
+          if (user == 'account-a') {
+            await gate.future;
+            throw StateError('old account failed');
+          }
+          return [_group('group-b')];
+        },
+      );
+
+      final first = loader.loadCurrent();
+      user = 'account-b';
+      gate.complete();
+      await first;
+
+      expect(GroupsStore.instance.groups.single.id, 'group-b');
+      expect(loadedAccountUserId, 'account-b');
+    },
+  );
+
+  test(
+    'a failed request does not publish after the session disappears',
+    () async {
+      String? user = 'account-a';
+      final gate = Completer<void>();
+      final loader = _loader(
+        readUserId: () => user,
+        loadGroups: () async {
+          await gate.future;
+          throw StateError('request failed');
+        },
+      );
+
+      final first = loader.loadCurrent();
+      user = null;
+      gate.complete();
+      await first;
+
+      expect(GroupsStore.instance.groups, isEmpty);
+      expect(loadedAccountUserId, isNull);
+    },
+  );
+
+  test(
+    'a newer load for the same user reports success and drops the stale list',
+    () async {
+      final firstGate = Completer<void>();
+      final secondGate = Completer<void>();
+      var calls = 0;
+      final loader = _loader(
+        readUserId: () => 'account-a',
+        loadGroups: () async {
+          calls += 1;
+          if (calls == 1) {
+            await firstGate.future;
+            return [_group('stale')];
+          }
+          await secondGate.future;
+          return [_group('fresh')];
+        },
+      );
+
+      final first = loader.loadCurrent();
+      final second = loader.loadCurrent();
+      firstGate.complete();
+      secondGate.complete();
+
+      expect(await first, isTrue);
+      expect(await second, isTrue);
+      expect(GroupsStore.instance.groups.single.id, 'fresh');
+      expect(loadedAccountUserId, 'account-a');
+    },
+  );
+
+  test(
+    'the older call does not report success after the user changes',
+    () async {
+      var user = 'account-a';
+      final gate = Completer<void>();
+      final loader = _loader(
+        readUserId: () => user,
+        loadGroups: () async {
+          if (user == 'account-a') {
+            await gate.future;
+            return [_group('stale')];
+          }
+          return [_group('fresh')];
+        },
+      );
+
+      final first = loader.loadCurrent();
+      user = 'account-b';
+      gate.complete();
+
+      expect(await first, isFalse);
+      expect(GroupsStore.instance.groups.single.id, 'fresh');
+      expect(loadedAccountUserId, 'account-b');
+    },
+  );
+
+  test(
+    'returning to the same user does not publish the first stale load',
+    () async {
+      var user = 'account-a';
+      final firstGate = Completer<void>();
+      final returnGate = Completer<void>();
+      var calls = 0;
+      final loader = _loader(
+        readUserId: () => user,
+        loadGroups: () async {
+          calls += 1;
+          if (calls == 1) {
+            await firstGate.future;
+            return [_group('stale-a')];
+          }
+          if (calls == 2) {
+            return [_group('group-b')];
+          }
+          await returnGate.future;
+          return [_group('fresh-a')];
+        },
+      );
+
+      final first = loader.loadCurrent();
+      user = 'account-b';
+      await loader.loadCurrent();
+      expect(GroupsStore.instance.groups.single.id, 'group-b');
+
+      user = 'account-a';
+      final returned = loader.loadCurrent();
+      returnGate.complete();
+      expect(await returned, isTrue);
+      expect(GroupsStore.instance.groups.single.id, 'fresh-a');
+      final callsAfterReturn = calls;
+
+      firstGate.complete();
+      await first;
+
+      expect(calls, callsAfterReturn);
+      expect(GroupsStore.instance.groups.single.id, 'fresh-a');
+    },
+  );
+
+  test('a failed member load keeps the list already on screen', () async {
+    var fail = false;
+    final loader = _loader(
+      readUserId: () => 'account-a',
+      loadGroups: () async {
+        if (fail) {
+          throw StateError('members unavailable');
+        }
+        return [_group('group-a')];
+      },
+    );
+
+    await loader.loadCurrent();
+    fail = true;
+
+    await expectLater(loader.loadCurrent(), throwsStateError);
+    expect(GroupsStore.instance.groups.single.id, 'group-a');
+    expect(GroupsStore.instance.groups.single.members, hasLength(1));
+  });
+
+  test('a late member list does not replace the next session', () async {
     var user = 'account-a';
     final gate = Completer<void>();
     final loader = _loader(
       readUserId: () => user,
       loadGroups: () async {
-        if (user == 'account-a') {
+        final started = user;
+        if (started == 'account-a') {
           await gate.future;
-          throw StateError('old account failed');
+          return [
+            _group(
+              'group-a',
+              members: [
+                GroupMember(
+                  id: 'account-a',
+                  name: 'Ника',
+                  role: MemberRole.organizer,
+                ),
+                GroupMember(id: 'guest', name: 'Гость'),
+              ],
+            ),
+          ];
         }
         return [_group('group-b')];
       },
@@ -221,122 +415,15 @@ void main() {
 
     final first = loader.loadCurrent();
     user = 'account-b';
-    gate.complete();
-    await first;
-
-    expect(GroupsStore.instance.groups.single.id, 'group-b');
-    expect(loadedAccountUserId, 'account-b');
-  });
-
-  test('a failed request does not publish after the session disappears', () async {
-    String? user = 'account-a';
-    final gate = Completer<void>();
-    final loader = _loader(
-      readUserId: () => user,
-      loadGroups: () async {
-        await gate.future;
-        throw StateError('request failed');
-      },
-    );
-
-    final first = loader.loadCurrent();
-    user = null;
-    gate.complete();
-    await first;
-
-    expect(GroupsStore.instance.groups, isEmpty);
-    expect(loadedAccountUserId, isNull);
-  });
-
-  test('a newer load for the same user reports success and drops the stale list', () async {
-    final firstGate = Completer<void>();
-    final secondGate = Completer<void>();
-    var calls = 0;
-    final loader = _loader(
-      readUserId: () => 'account-a',
-      loadGroups: () async {
-        calls += 1;
-        if (calls == 1) {
-          await firstGate.future;
-          return [_group('stale')];
-        }
-        await secondGate.future;
-        return [_group('fresh')];
-      },
-    );
-
-    final first = loader.loadCurrent();
-    final second = loader.loadCurrent();
-    firstGate.complete();
-    secondGate.complete();
-
-    expect(await first, isTrue);
-    expect(await second, isTrue);
-    expect(GroupsStore.instance.groups.single.id, 'fresh');
-    expect(loadedAccountUserId, 'account-a');
-  });
-
-  test('the older call does not report success after the user changes', () async {
-    var user = 'account-a';
-    final gate = Completer<void>();
-    final loader = _loader(
-      readUserId: () => user,
-      loadGroups: () async {
-        if (user == 'account-a') {
-          await gate.future;
-          return [_group('stale')];
-        }
-        return [_group('fresh')];
-      },
-    );
-
-    final first = loader.loadCurrent();
-    user = 'account-b';
-    gate.complete();
-
-    expect(await first, isFalse);
-    expect(GroupsStore.instance.groups.single.id, 'fresh');
-    expect(loadedAccountUserId, 'account-b');
-  });
-
-  test('returning to the same user does not publish the first stale load', () async {
-    var user = 'account-a';
-    final firstGate = Completer<void>();
-    final returnGate = Completer<void>();
-    var calls = 0;
-    final loader = _loader(
-      readUserId: () => user,
-      loadGroups: () async {
-        calls += 1;
-        if (calls == 1) {
-          await firstGate.future;
-          return [_group('stale-a')];
-        }
-        if (calls == 2) {
-          return [_group('group-b')];
-        }
-        await returnGate.future;
-        return [_group('fresh-a')];
-      },
-    );
-
-    final first = loader.loadCurrent();
-    user = 'account-b';
     await loader.loadCurrent();
-    expect(GroupsStore.instance.groups.single.id, 'group-b');
-
-    user = 'account-a';
-    final returned = loader.loadCurrent();
-    returnGate.complete();
-    expect(await returned, isTrue);
-    expect(GroupsStore.instance.groups.single.id, 'fresh-a');
-    final callsAfterReturn = calls;
-
-    firstGate.complete();
+    gate.complete();
     await first;
 
-    expect(calls, callsAfterReturn);
-    expect(GroupsStore.instance.groups.single.id, 'fresh-a');
+    expect(GroupsStore.instance.groups.single.id, 'group-b');
+    expect(
+      GroupsStore.instance.groups.single.members.map((member) => member.id),
+      ['owner'],
+    );
   });
 }
 
@@ -347,7 +434,7 @@ AccountGroupLoader _loader({
   return AccountGroupLoader(readUserId: readUserId, loadGroups: loadGroups);
 }
 
-GeoGroup _group(String id) {
+GeoGroup _group(String id, {List<GroupMember>? members}) {
   final start = DateTime.utc(2026, 11, 20, 9);
   return GeoGroup(
     id: id,
@@ -356,8 +443,14 @@ GeoGroup _group(String id) {
     startsAt: start,
     endsAt: start.add(const Duration(hours: 2)),
     createdByUserId: 'owner',
-    members: [
-      GroupMember(id: 'owner', name: 'Владелец', role: MemberRole.organizer),
-    ],
+    members:
+        members ??
+        [
+          GroupMember(
+            id: 'owner',
+            name: 'Владелец',
+            role: MemberRole.organizer,
+          ),
+        ],
   );
 }

@@ -56,11 +56,7 @@ void main() {
       endsAt: DateTime.utc(2026, 11, 20, 12),
       createdByUserId: sessionUserId!,
       members: [
-        GroupMember(
-          id: sessionUserId!,
-          name: 'Вы',
-          role: MemberRole.organizer,
-        ),
+        GroupMember(id: sessionUserId!, name: 'Вы', role: MemberRole.organizer),
       ],
     );
     GroupsStore.instance.addGroup(group);
@@ -256,6 +252,14 @@ void main() {
             },
           ];
         },
+        groupMemberships: (_) async => [
+          {
+            'group_id': 'group-1',
+            'user_id': 'user-1',
+            'role': 'participant',
+            'status': 'active',
+          },
+        ],
       );
 
       final groups = await repository.loadMyGroups();
@@ -330,21 +334,252 @@ void main() {
     expect(groups, isEmpty);
   });
 
+  test('two members of one group keep their roles and the count', () {
+    readSessionUserId = () => 'organizer';
+    final groups = mapSupabaseGroups(
+      currentUserId: 'organizer',
+      memberships: [
+        {
+          'group_id': 'walk',
+          'user_id': 'organizer',
+          'role': 'organizer',
+          'status': 'active',
+          'display_name': 'Ника',
+        },
+      ],
+      visibleMemberships: [
+        {
+          'group_id': 'walk',
+          'user_id': 'organizer',
+          'role': 'organizer',
+          'status': 'active',
+          'display_name': 'Ника',
+        },
+        {
+          'group_id': 'walk',
+          'user_id': 'guest',
+          'role': 'participant',
+          'status': 'active',
+          'display_name': 'Гость',
+        },
+      ],
+      groups: [
+        {
+          'id': 'walk',
+          'name': 'Прогулка',
+          'creator_id': 'organizer',
+          'starts_at': '2026-11-21T10:00:00Z',
+        },
+      ],
+    );
+
+    final group = groups.single;
+    expect(group.activeMemberCount, 2);
+    expect(group.members.map((member) => member.id), ['guest', 'organizer']);
+    expect(
+      group.members.singleWhere((member) => member.id == 'organizer').role,
+      MemberRole.organizer,
+    );
+    expect(
+      group.members.singleWhere((member) => member.id == 'guest').role,
+      MemberRole.participant,
+    );
+  });
+
+  test('members of several groups stay inside their own group', () async {
+    final seenMemberGroups = <List<String>>[];
+    final repository = SupabaseGroupRepository(
+      userId: 'organizer',
+      memberships: (_) async => [
+        {
+          'group_id': 'walk',
+          'user_id': 'organizer',
+          'role': 'organizer',
+          'status': 'active',
+          'display_name': 'Ника',
+        },
+        {
+          'group_id': 'trip',
+          'user_id': 'organizer',
+          'role': 'organizer',
+          'status': 'active',
+          'display_name': 'Ника',
+        },
+      ],
+      groups: (ids) async => [
+        for (final id in ids)
+          {'id': id, 'name': id, 'starts_at': '2026-11-21T10:00:00Z'},
+      ],
+      groupMemberships: (ids) async {
+        seenMemberGroups.add(List<String>.of(ids));
+        return [
+          {
+            'group_id': 'walk',
+            'user_id': 'organizer',
+            'role': 'organizer',
+            'status': 'active',
+            'display_name': 'Ника',
+          },
+          {
+            'group_id': 'walk',
+            'user_id': 'guest',
+            'role': 'participant',
+            'status': 'active',
+            'display_name': 'Гость',
+          },
+          {
+            'group_id': 'trip',
+            'user_id': 'organizer',
+            'role': 'organizer',
+            'status': 'active',
+            'display_name': 'Ника',
+          },
+          {
+            'group_id': 'trip',
+            'user_id': 'other',
+            'role': 'participant',
+            'status': 'active',
+            'display_name': 'Другой',
+          },
+        ];
+      },
+    );
+
+    final first = await repository.loadMyGroups();
+    final second = await repository.loadMyGroups();
+
+    expect(seenMemberGroups, [
+      ['walk', 'trip'],
+      ['walk', 'trip'],
+    ]);
+    expect(
+      first.singleWhere((group) => group.id == 'walk').members.map((m) => m.id),
+      ['guest', 'organizer'],
+    );
+    expect(
+      first.singleWhere((group) => group.id == 'trip').members.map((m) => m.id),
+      ['organizer', 'other'],
+    );
+    expect(
+      second.singleWhere((group) => group.id == 'walk').activeMemberCount,
+      2,
+    );
+    expect(
+      second.singleWhere((group) => group.id == 'walk').members,
+      hasLength(2),
+    );
+  });
+
+  test('a group with one visible member stays a group of one', () {
+    final groups = mapSupabaseGroups(
+      currentUserId: 'solo',
+      memberships: [
+        {
+          'group_id': 'alone',
+          'user_id': 'solo',
+          'role': 'organizer',
+          'status': 'active',
+          'display_name': 'Один',
+        },
+      ],
+      visibleMemberships: [
+        {
+          'group_id': 'alone',
+          'user_id': 'solo',
+          'role': 'organizer',
+          'status': 'active',
+          'display_name': 'Один',
+        },
+      ],
+      groups: [
+        {'id': 'alone', 'name': 'Одна', 'starts_at': '2026-11-21T10:00:00Z'},
+      ],
+    );
+
+    expect(groups.single.activeMemberCount, 1);
+    expect(groups.single.members.single.id, 'solo');
+  });
+
+  test('a limited membership result is shown as returned', () {
+    readSessionUserId = () => 'guest';
+    final groups = mapSupabaseGroups(
+      currentUserId: 'guest',
+      memberships: [
+        {
+          'group_id': 'walk',
+          'user_id': 'guest',
+          'role': 'participant',
+          'status': 'active',
+          'display_name': 'Гость',
+        },
+      ],
+      visibleMemberships: [
+        {
+          'group_id': 'walk',
+          'user_id': 'guest',
+          'role': 'participant',
+          'status': 'active',
+          'display_name': 'Гость',
+        },
+      ],
+      groups: [
+        {
+          'id': 'walk',
+          'name': 'Прогулка',
+          'creator_id': 'organizer',
+          'starts_at': '2026-11-21T10:00:00Z',
+        },
+      ],
+    );
+
+    expect(groups.single.activeMemberCount, 1);
+    expect(groups.single.members.single.role, MemberRole.participant);
+    expect(groups.single.createdByUserId, 'organizer');
+  });
+
+  test('a failed member load does not return a partial group', () async {
+    final repository = SupabaseGroupRepository(
+      userId: 'organizer',
+      memberships: (_) async => [
+        {
+          'group_id': 'walk',
+          'user_id': 'organizer',
+          'role': 'organizer',
+          'status': 'active',
+          'display_name': 'Ника',
+        },
+      ],
+      groups: (_) async => [
+        {'id': 'walk', 'name': 'Прогулка', 'starts_at': '2026-11-21T10:00:00Z'},
+      ],
+      groupMemberships: (_) async => throw StateError('members unavailable'),
+    );
+
+    await expectLater(repository.loadMyGroups(), throwsStateError);
+  });
+
   test('createGroup calls create_group and returns its uuid', () async {
     String? seenName;
     DateTime? seenStart;
     DateTime? seenEnd;
+    String? seenDisplayName;
+    String? seenAvatarId;
     final repository = SupabaseGroupRepository(
-      createGroupCall: ({
-        required String name,
-        required DateTime startsAt,
-        DateTime? endsAt,
-      }) async {
-        seenName = name;
-        seenStart = startsAt;
-        seenEnd = endsAt;
-        return '6b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b';
-      },
+      createGroupCall:
+          ({
+            required String name,
+            required DateTime startsAt,
+            DateTime? endsAt,
+            String? displayName,
+            String? avatarId,
+          }) async {
+            seenName = name;
+            seenStart = startsAt;
+            seenEnd = endsAt;
+            seenDisplayName = displayName;
+            seenAvatarId = avatarId;
+            return '6b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b';
+          },
     );
     final startsAt = DateTime.utc(2026, 11, 23, 12);
     final endsAt = DateTime.utc(2026, 11, 23, 15);
@@ -353,23 +588,32 @@ void main() {
       name: 'Прогулка',
       startsAt: startsAt,
       endsAt: endsAt,
+      displayName: 'Мышь',
+      avatarId: 'red_favorite',
     );
 
     expect(id, '6b1b1b1b-1b1b-4b1b-8b1b-1b1b1b1b1b1b');
     expect(seenName, 'Прогулка');
     expect(seenStart, startsAt);
     expect(seenEnd, endsAt);
+    expect(seenDisplayName, 'Мышь');
+    expect(seenAvatarId, 'red_favorite');
   });
 
   test('createGroup lets a PostgrestException through', () {
     final repository = SupabaseGroupRepository(
-      createGroupCall: ({
-        required String name,
-        required DateTime startsAt,
-        DateTime? endsAt,
-      }) async {
-        throw const PostgrestException(message: 'Создание группы недоступно');
-      },
+      createGroupCall:
+          ({
+            required String name,
+            required DateTime startsAt,
+            DateTime? endsAt,
+            String? displayName,
+            String? avatarId,
+          }) async {
+            throw const PostgrestException(
+              message: 'Создание группы недоступно',
+            );
+          },
     );
 
     expect(

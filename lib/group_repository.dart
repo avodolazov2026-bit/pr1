@@ -14,6 +14,8 @@ abstract class GroupReadRepository {
     required String name,
     required DateTime startsAt,
     DateTime? endsAt,
+    String? displayName,
+    String? avatarId,
   });
 
   /// Подтверждённые сервером название, начало и срок. Память не меняет.
@@ -196,6 +198,8 @@ class LocalGroupRepository implements GroupReadRepository {
     required String name,
     required DateTime startsAt,
     DateTime? endsAt,
+    String? displayName,
+    String? avatarId,
   }) async {
     return GroupsStore.instance.nextId('group');
   }
@@ -244,10 +248,17 @@ typedef GroupRows = Future<List<Map<String, dynamic>>> Function(
   List<String> groupIds,
 );
 
+/// Видимые текущей сессии членства нескольких групп одним запросом.
+typedef GroupMembershipRows = Future<List<Map<String, dynamic>>> Function(
+  List<String> groupIds,
+);
+
 typedef CreateGroupCall = Future<Object?> Function({
   required String name,
   required DateTime startsAt,
   DateTime? endsAt,
+  String? displayName,
+  String? avatarId,
 });
 
 typedef UpdateGroupDetailsCall = Future<Object?> Function({
@@ -263,10 +274,12 @@ class SupabaseGroupRepository implements GroupReadRepository {
     this.userId,
     MembershipRows? memberships,
     GroupRows? groups,
+    GroupMembershipRows? groupMemberships,
     CreateGroupCall? createGroupCall,
     UpdateGroupDetailsCall? updateGroupDetailsCall,
   }) : _memberships = memberships ?? _membershipsFromSupabase,
        _groups = groups ?? _groupsFromSupabase,
+       _groupMemberships = groupMemberships ?? _groupMembershipsFromSupabase,
        _createGroupCall = createGroupCall ?? _createGroupFromSupabase,
        _updateGroupDetailsCall =
            updateGroupDetailsCall ?? _updateGroupDetailsFromSupabase;
@@ -274,6 +287,7 @@ class SupabaseGroupRepository implements GroupReadRepository {
   final String? userId;
   final MembershipRows _memberships;
   final GroupRows _groups;
+  final GroupMembershipRows _groupMemberships;
   final CreateGroupCall _createGroupCall;
   final UpdateGroupDetailsCall _updateGroupDetailsCall;
 
@@ -297,10 +311,13 @@ class SupabaseGroupRepository implements GroupReadRepository {
       return const [];
     }
     final groups = await _groups(groupIds);
+    // Ошибка здесь прерывает всю загрузку: неполный состав не публикуется.
+    final visibleMemberships = await _groupMemberships(groupIds);
     return mapSupabaseGroups(
       currentUserId: userId,
       memberships: memberships,
       groups: groups,
+      visibleMemberships: visibleMemberships,
     );
   }
 
@@ -309,11 +326,15 @@ class SupabaseGroupRepository implements GroupReadRepository {
     required String name,
     required DateTime startsAt,
     DateTime? endsAt,
+    String? displayName,
+    String? avatarId,
   }) async {
     final created = await _createGroupCall(
       name: name,
       startsAt: startsAt,
       endsAt: endsAt,
+      displayName: displayName,
+      avatarId: avatarId,
     );
     if (created is! String || created.isEmpty) {
       throw const PostgrestException(
@@ -349,7 +370,9 @@ class SupabaseGroupRepository implements GroupReadRepository {
     final confirmedName = row?['name'];
     final confirmedStart = _dateTime(row?['starts_at']);
     if (row == null || confirmedName is! String || confirmedStart == null) {
-      throw const GroupRequestException('Сервер не подтвердил изменение группы');
+      throw const GroupRequestException(
+        'Сервер не подтвердил изменение группы',
+      );
     }
     return GroupDetailsUpdate(
       name: confirmedName,
@@ -402,6 +425,8 @@ Future<Object?> _createGroupFromSupabase({
   required String name,
   required DateTime startsAt,
   DateTime? endsAt,
+  String? displayName,
+  String? avatarId,
 }) {
   return Supabase.instance.client.rpc(
     'create_group',
@@ -409,6 +434,8 @@ Future<Object?> _createGroupFromSupabase({
       'p_name': name,
       'p_starts_at': startsAt.toUtc().toIso8601String(),
       'p_ends_at': endsAt?.toUtc().toIso8601String(),
+      'p_display_name': displayName,
+      'p_avatar_id': avatarId,
     },
   );
 }
@@ -418,8 +445,21 @@ Future<List<Map<String, dynamic>>> _membershipsFromSupabase(
 ) async {
   final rows = await Supabase.instance.client
       .from('memberships')
-      .select('group_id,user_id,role,status,display_name')
+      .select('group_id,user_id,role,status,display_name,avatar_id')
       .eq('user_id', userId);
+  return _rowMaps(rows);
+}
+
+Future<List<Map<String, dynamic>>> _groupMembershipsFromSupabase(
+  List<String> groupIds,
+) async {
+  if (groupIds.isEmpty) {
+    return const [];
+  }
+  final rows = await Supabase.instance.client
+      .from('memberships')
+      .select('group_id,user_id,role,status,display_name,avatar_id')
+      .inFilter('group_id', groupIds);
   return _rowMaps(rows);
 }
 
@@ -446,10 +486,15 @@ List<Map<String, dynamic>> _rowMaps(Object? rows) {
 }
 
 /// Собирает модели приложения из уже прочитанных строк. Пустой вход даёт пустой список.
+///
+/// [memberships] — собственные строки: по ним выбираются доступные группы.
+/// [visibleMemberships] — членства этих групп, которые сессия реально увидела.
+/// Без них состав строится из [memberships], как в прежних вызовах.
 List<GeoGroup> mapSupabaseGroups({
   required String currentUserId,
   required List<Map<String, dynamic>> memberships,
   required List<Map<String, dynamic>> groups,
+  List<Map<String, dynamic>>? visibleMemberships,
 }) {
   final byId = <String, Map<String, dynamic>>{};
   for (final row in groups) {
@@ -458,6 +503,7 @@ List<GeoGroup> mapSupabaseGroups({
       byId[id] = row;
     }
   }
+  final visible = visibleMemberships ?? memberships;
   final result = <GeoGroup>[];
   final seen = <String>{};
   for (final membership in _activeMemberships(memberships)) {
@@ -473,6 +519,7 @@ List<GeoGroup> mapSupabaseGroups({
       currentUserId: currentUserId,
       group: group,
       membership: membership,
+      visibleMemberships: visible,
     );
     if (mapped != null) {
       result.add(mapped);
@@ -485,6 +532,7 @@ GeoGroup? _groupFromRows({
   required String currentUserId,
   required Map<String, dynamic> group,
   required Map<String, dynamic> membership,
+  required List<Map<String, dynamic>> visibleMemberships,
 }) {
   final id = group['id'];
   final name = group['name'];
@@ -493,11 +541,6 @@ GeoGroup? _groupFromRows({
     return null;
   }
   final creatorId = group['creator_id'];
-  final memberId = membership['user_id'];
-  final resolvedMemberId = memberId is String && memberId.isNotEmpty
-      ? memberId
-      : currentUserId;
-  final displayName = membership['display_name'];
   final mapped = GeoGroup(
     id: id,
     name: name,
@@ -505,21 +548,76 @@ GeoGroup? _groupFromRows({
     startsAt: startsAt,
     endsAt: _dateTime(group['ends_at']),
     createdByUserId: creatorId is String ? creatorId : null,
-    members: [
-      GroupMember(
-        id: resolvedMemberId,
-        name: displayName is String && displayName.trim().isNotEmpty
-            ? displayName.trim()
-            : 'Участник',
-        role: membership['role'] == 'organizer'
-            ? MemberRole.organizer
-            : MemberRole.participant,
-        status: _membershipStatus(membership['status']),
-      ),
-    ],
+    members: _membersForGroup(
+      groupId: id,
+      currentUserId: currentUserId,
+      ownMembership: membership,
+      visibleMemberships: visibleMemberships,
+    ),
   );
   mapped.endedAt = _dateTime(group['ended_at']);
   return mapped;
+}
+
+/// Один человек — одна запись. Активная строка важнее повторной.
+List<GroupMember> _membersForGroup({
+  required String groupId,
+  required String currentUserId,
+  required Map<String, dynamic> ownMembership,
+  required List<Map<String, dynamic>> visibleMemberships,
+}) {
+  final byUser = <String, Map<String, dynamic>>{};
+  void take(Map<String, dynamic> row) {
+    final userId = row['user_id'];
+    if (userId is! String || userId.isEmpty) {
+      return;
+    }
+    final previous = byUser[userId];
+    if (previous == null ||
+        (row['status'] == 'active' && previous['status'] != 'active')) {
+      byUser[userId] = row;
+    }
+  }
+
+  for (final row in visibleMemberships) {
+    if (row['group_id'] == groupId) {
+      take(row);
+    }
+  }
+  final ownId = ownMembership['user_id'];
+  final resolvedOwnId = ownId is String && ownId.isNotEmpty
+      ? ownId
+      : currentUserId;
+  if (!byUser.containsKey(resolvedOwnId)) {
+    take({...ownMembership, 'user_id': resolvedOwnId, 'group_id': groupId});
+  }
+  final userIds = byUser.keys.toList()..sort();
+  return [
+    for (final userId in userIds)
+      _memberFromRow(byUser[userId]!, fallbackId: userId),
+  ];
+}
+
+GroupMember _memberFromRow(
+  Map<String, dynamic> row, {
+  required String fallbackId,
+}) {
+  final memberId = row['user_id'];
+  final displayName = row['display_name'];
+  final avatarId = row['avatar_id'];
+  return GroupMember(
+    id: memberId is String && memberId.isNotEmpty ? memberId : fallbackId,
+    name: displayName is String && displayName.trim().isNotEmpty
+        ? displayName.trim()
+        : 'Участник',
+    avatarId: avatarId is String && avatarId.trim().isNotEmpty
+        ? avatarId.trim()
+        : '',
+    role: row['role'] == 'organizer'
+        ? MemberRole.organizer
+        : MemberRole.participant,
+    status: _membershipStatus(row['status']),
+  );
 }
 
 List<Map<String, dynamic>> _activeMemberships(

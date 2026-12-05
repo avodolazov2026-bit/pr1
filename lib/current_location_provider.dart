@@ -22,10 +22,14 @@ enum LocationAccess {
 ///
 /// [ensurePermissionForJoin] — единственное место, где можно показать
 /// системный запрос. [currentPosition] запрос не показывает.
+/// [watchPositionFixes] — поток для UI; не пишет на сервер.
 abstract class CurrentLocationProvider {
   Future<LocationAccess> ensurePermissionForJoin();
 
   Future<GeoCoordinate?> currentPosition();
+
+  /// Непрерывные фиксации GPS. Ошибки потока не должны ронять подписчика.
+  Stream<LocationFix> watchPositionFixes();
 }
 
 /// Порт системных служб геолокации. UI его не использует.
@@ -91,6 +95,15 @@ class DeviceLocationProvider implements CurrentLocationProvider {
       return await _device.getCurrentPosition();
     } catch (_) {
       return null;
+    }
+  }
+
+  @override
+  Stream<LocationFix> watchPositionFixes() {
+    try {
+      return _device.watchPositions();
+    } catch (_) {
+      return const Stream<LocationFix>.empty();
     }
   }
 }
