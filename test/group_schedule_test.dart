@@ -562,7 +562,14 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
-    await tester.pumpWidget(MaterialApp(home: QrInviteScreen(group: group)));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: QrInviteScreen(
+          group: group,
+          inviteLink: groupInviteUrl('copy-upcoming-token'),
+        ),
+      ),
+    );
 
     expect(find.text('Скопировать код приглашения'), findsOneWidget);
     expect(find.textContaining('Начнётся'), findsOneWidget);

@@ -43,9 +43,7 @@ class QrInviteScreen extends StatelessWidget {
 
   bool get _canCopy {
     final saved = GroupsStore.instance.groupById(group.id);
-    final hasLink = inviteLink != null
-        ? inviteLink!.isNotEmpty
-        : group.qrInviteToken.isNotEmpty;
+    final hasLink = inviteLink != null && inviteLink!.isNotEmpty;
     return identical(saved, group) &&
         !group.isFinished &&
         hasLink &&

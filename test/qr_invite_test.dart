@@ -5,6 +5,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import 'package:geo_groups/geo_group.dart';
 import 'package:geo_groups/group_invitation.dart';
+import 'package:geo_groups/group_invitation_repository.dart' as invites;
 import 'package:geo_groups/invite_source_sheet.dart';
 import 'package:geo_groups/qr_invite_screen.dart';
 import 'package:geo_groups/theme/app_theme.dart';
@@ -39,9 +40,21 @@ void main() {
           id: sessionUserId!,
           name: 'Вы',
           role: MemberRole.organizer,
+          status: MembershipStatus.active,
         ),
       ],
     );
+  }
+
+  void _putOrganizerGroupInStore(GeoGroup group) {
+    GroupsStore.instance.replaceGroups([
+      for (final existing in GroupsStore.instance.groups)
+        if (existing.id != group.id) existing,
+      group,
+    ]);
+    expect(identical(GroupsStore.instance.groupById(group.id), group), isTrue);
+    expect(group.currentUserIsActiveOrganizer, isTrue);
+    expect(group.isFinished, isFalse);
   }
 
   test('payload uses the stable invite token', () {
@@ -147,7 +160,8 @@ void main() {
       name: 'Тестовая встреча',
       endsAt: endsAt,
     );
-    GroupsStore.instance.addGroup(group);
+    _putOrganizerGroupInStore(group);
+    final payload = groupInviteUrl('token-1');
 
     await tester.pumpWidget(
       MaterialApp(
@@ -157,7 +171,10 @@ void main() {
               onPressed: () {
                 Navigator.of(context).push(
                   MaterialPageRoute<void>(
-                    builder: (context) => QrInviteScreen(group: group),
+                    builder: (context) => QrInviteScreen(
+                      group: group,
+                      inviteLink: payload,
+                    ),
                   ),
                 );
               },
@@ -195,9 +212,12 @@ void main() {
       ),
       findsOneWidget,
     );
+    expect(
+      tester.widget<QrInviteScreen>(find.byType(QrInviteScreen)).inviteLink,
+      payload,
+    );
     expect(find.text('Скопировать код приглашения'), findsOneWidget);
     expect(find.byType(QrImageView), findsOneWidget);
-    final payload = buildGroupInviteLink(group);
     expect(payload, 'https://qunora.pro/invite/token-1');
     expect(payload.contains('groupId='), isFalse);
     expect(payload.contains('Мария'), isFalse);
@@ -448,25 +468,48 @@ void main() {
     final now = DateTime.now();
     final startsAt = now.subtract(const Duration(days: 2));
     final endsAt = now.add(const Duration(days: 2));
+    final token = 'ab' * 32;
+    final link = groupInviteUrl(token);
     final group = organizerGroup(
       id: 'invite-period',
       name: '11',
       startsAt: startsAt,
       endsAt: endsAt,
-      token: 'ab' * 32,
+      token: token,
     );
-    GroupsStore.instance.addGroup(group);
+    _putOrganizerGroupInStore(group);
+    final invitations = _TokenInvites(token);
 
     for (final theme in [AppTheme.light(), AppTheme.dark()]) {
       await tester.pumpWidget(
         MaterialApp(
           theme: theme,
-          home: Theme(
-            data: theme,
-            child: QrInviteScreen(group: group),
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: FilledButton(
+                onPressed: () => showGroupInviteOptions(
+                  context: context,
+                  group: group,
+                  invitations: invitations,
+                ),
+                child: const Text('Пригласить'),
+              ),
+            ),
           ),
         ),
       );
+      await tester.tap(find.text('Пригласить'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('QR-код группы'));
+      await tester.pumpAndSettle();
+
+      expect(invitations.createOrGetCalls, greaterThan(0));
+      expect(find.byType(QrInviteScreen), findsOneWidget);
+      expect(
+        tester.widget<QrInviteScreen>(find.byType(QrInviteScreen)).inviteLink,
+        link,
+      );
+      expect(find.text('Скопировать код приглашения'), findsOneWidget);
 
       final startLine =
           'Начало: ${formatGroupSchedulePoint(startsAt)}';
@@ -476,12 +519,40 @@ void main() {
       expect(find.textContaining(endLine), findsOneWidget);
       final rich = _inviteRichText(tester);
       expect(rich.softWrap, isTrue);
-      final link = _inviteLinkSpan(rich.textSpan!);
-      expect(link.text, startsWith('https://qunora.pro/invite/'));
-      expect(link.style?.color, theme.colorScheme.primary);
-      expect(link.style?.decoration, TextDecoration.underline);
-      expect(link.style?.overflow, isNot(TextOverflow.ellipsis));
+      final linkSpan = _inviteLinkSpan(rich.textSpan!);
+      expect(linkSpan.text, link);
+      expect(linkSpan.style?.color, theme.colorScheme.primary);
+      expect(linkSpan.style?.decoration, TextDecoration.underline);
+      expect(linkSpan.style?.overflow, isNot(TextOverflow.ellipsis));
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
     }
+
+    invitations.createOrGetCalls = 0;
+    expect(identical(GroupsStore.instance.groupById(group.id), group), isTrue);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: FilledButton(
+              onPressed: () => showGroupInviteOptions(
+                context: context,
+                group: group,
+                invitations: invitations,
+              ),
+              child: const Text('Пригласить'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Пригласить'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('QR-код группы'));
+    await tester.pumpAndSettle();
+    expect(find.text('Скопировать код приглашения'), findsOneWidget);
 
     String? copied;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -502,32 +573,52 @@ void main() {
     });
     await tester.tap(find.text('Скопировать код приглашения'));
     await tester.pump();
-    final link = buildGroupInviteLink(group);
     expect(copied, contains(link));
     expect(copied, group.inviteMessage(link));
 
+    final openToken = 'cd' * 32;
     final open = organizerGroup(
       id: 'invite-open',
       name: 'Без конца',
       startsAt: startsAt,
       endsAt: null,
-      token: 'cd' * 32,
+      token: openToken,
     );
-    GroupsStore.instance.addGroup(open);
+    // Без store: только QR и подсказка open-ended, без кнопки копирования.
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
-        home: QrInviteScreen(group: open),
+        home: QrInviteScreen(
+          group: open,
+          inviteLink: groupInviteUrl(openToken),
+        ),
       ),
     );
+    await tester.pumpAndSettle();
+    expect(find.byType(QrImageView), findsOneWidget);
+    expect(find.text('Без конца'), findsOneWidget);
+    expect(find.text(groupScheduleOpenEnded), findsOneWidget);
+    expect(
+      _inviteRichText(tester).textSpan!.toPlainText(),
+      contains('Окончание: $groupScheduleOpenEnded'),
+    );
     await tester.scrollUntilVisible(
-      find.textContaining('Окончание: $groupScheduleOpenEnded'),
+      find.text(
+        'Покажите этот код человеку, которого хотите пригласить в группу.',
+      ),
       200,
     );
     expect(
-      find.textContaining('Окончание: $groupScheduleOpenEnded'),
+      find.text(
+        'Покажите этот код человеку, которого хотите пригласить в группу.',
+      ),
       findsOneWidget,
     );
+    expect(find.text('Скопировать код приглашения'), findsNothing);
   });
 }
 
@@ -574,6 +665,7 @@ Future<void> _openInviteSheet(
               context: context,
               group: group,
               shareInvite: shareInvite,
+              invitations: _TokenInvites(group.qrInviteToken),
             ),
             child: const Text('Пригласить'),
           ),
@@ -583,4 +675,54 @@ Future<void> _openInviteSheet(
   );
   await tester.tap(find.text('Пригласить'));
   await tester.pumpAndSettle();
+}
+
+class _TokenInvites implements invites.GroupInvitationRepository {
+  _TokenInvites(this.token);
+
+  final String token;
+  var createOrGetCalls = 0;
+
+  @override
+  Future<invites.GroupInvitation?> createOrGet(String groupId) async {
+    createOrGetCalls++;
+    return invites.GroupInvitation(
+      invitationId: 'link-$groupId',
+      inviteToken: token,
+      groupId: groupId,
+      isActive: true,
+    );
+  }
+
+  @override
+  Future<bool> revoke(String groupId) async => false;
+
+  @override
+  Future<invites.ResolvedInvitation?> resolve(String token) async => null;
+
+  @override
+  Future<invites.SavedGroupInvitation?> save(String token) async => null;
+
+  @override
+  Future<List<invites.SavedGroupInvitation>> listSaved() async => const [];
+
+  @override
+  Future<int> countUnseen() async => 0;
+
+  @override
+  Future<int> markSeen() async => 0;
+
+  @override
+  Future<invites.AcceptResult?> accept(String token) async => null;
+
+  @override
+  Future<invites.AcceptResult?> acceptSaved(String savedInvitationId) async =>
+      null;
+
+  @override
+  Future<void> setMembershipIdentity({
+    required String groupId,
+    required String displayName,
+    required String avatarId,
+  }) async {}
 }

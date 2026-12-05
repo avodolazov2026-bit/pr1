@@ -8,6 +8,7 @@ import 'package:geo_groups/foreground_location_sharing.dart';
 import 'package:geo_groups/geo_group.dart';
 import 'package:geo_groups/group_period.dart';
 import 'package:geo_groups/group_card.dart';
+import 'package:geo_groups/group_invitation_repository.dart';
 import 'package:geo_groups/group_repository.dart';
 import 'package:geo_groups/group_schedule_form.dart';
 import 'package:geo_groups/group_screen.dart';
@@ -399,6 +400,8 @@ class _CreatedGroupsScreenState extends State<CreatedGroupsScreen>
                                   showGroupInviteOptions(
                                     context: context,
                                     group: group,
+                                    invitations:
+                                        defaultGroupInvitationRepository(),
                                   );
                                 }
                               : null,

@@ -42,8 +42,7 @@ Future<void> showGroupInviteOptions({
 
   switch (channel) {
     case _InviteChannel.qrCode:
-      if (group == null ||
-          (invitations == null && group.qrInviteToken.isEmpty)) {
+      if (group == null) {
         await _showNotice(
           context,
           title: 'QR-код группы',
@@ -117,37 +116,57 @@ Future<void> showGroupInviteOptions({
   }
 }
 
+/// Ссылка из RPC create_or_get_group_invitation; локальный qrInviteToken не читаем.
 Future<String?> _inviteLink(
   BuildContext context, {
   required GeoGroup group,
   required GroupInvitationRepository? invitations,
 }) async {
-  if (invitations == null) {
-    if (group.qrInviteToken.isEmpty) {
-      return null;
-    }
-    return buildGroupInviteLink(group);
-  }
-  try {
-    final created = await invitations.createOrGet(group.id);
-    final token = created?.inviteToken;
-    if (token == null || !isGroupInviteToken(token)) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Приглашение недоступно')),
-        );
+  final repository = invitations ?? defaultGroupInvitationRepository();
+  while (true) {
+    try {
+      final created = await repository.createOrGet(group.id);
+      final token = created?.inviteToken;
+      if (token != null && token.isNotEmpty) {
+        // Тот же формат, что у buildGroupInvitePayload / groupInviteUrl.
+        return groupInviteUrl(token);
       }
+    } on PostgrestException {
+      // Показать диалог повтора ниже.
+    } catch (_) {
+      // Сеть и прочие сбои — тот же диалог.
+    }
+    if (!context.mounted) {
       return null;
     }
-    return groupInviteUrl(token);
-  } on PostgrestException catch (error) {
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.message)),
-      );
+    final retry = await _showInviteFetchError(context);
+    if (retry != true || !context.mounted) {
+      return null;
     }
-    return null;
   }
+}
+
+Future<bool?> _showInviteFetchError(BuildContext context) {
+  return showDialog<bool>(
+    context: context,
+    builder: (dialogContext) {
+      return AlertDialog(
+        content: const Text(
+          'Не удалось получить приглашение. Проверьте связь',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Повторить'),
+          ),
+        ],
+      );
+    },
+  );
 }
 
 Future<void> _showNotice(
