@@ -361,7 +361,7 @@ void main() {
     expect(_inviteOn('Закрытая организатором'), findsNothing);
   });
 
-  testWidgets('a group where the user is not the organizer does not show invite', (
+  testWidgets('a group where the user is not the organizer shows invite', (
     tester,
   ) async {
     final now = DateTime.now();
@@ -376,7 +376,7 @@ void main() {
     ]);
 
     expect(find.text('Группа участника'), findsOneWidget);
-    expect(_inviteOn('Группа участника'), findsNothing);
+    expect(_inviteOn('Группа участника'), findsOneWidget);
   });
 
   testWidgets('an anonymous account is asked to sign in before the form', (

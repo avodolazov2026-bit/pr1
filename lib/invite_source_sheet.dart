@@ -60,7 +60,7 @@ Future<void> showGroupInviteOptions({
         );
         return;
       }
-      if (!group.currentUserIsActiveOrganizer || !context.mounted) {
+      if (!context.mounted) {
         return;
       }
       final link = await _inviteLink(
@@ -95,7 +95,7 @@ Future<void> showGroupInviteOptions({
         );
         return;
       }
-      if (!group.currentUserIsActiveOrganizer || !context.mounted) {
+      if (!context.mounted) {
         return;
       }
       final link = await _inviteLink(
@@ -107,10 +107,12 @@ Future<void> showGroupInviteOptions({
         return;
       }
       final share = shareInvite ?? shareGroupInvite;
-      await share(
-        text: group.inviteMessage(link),
-        subject: 'Приглашение в Qunora',
-      );
+      try {
+        await share(
+          text: group.inviteMessage(link),
+          subject: 'Приглашение в Qunora',
+        );
+      } catch (_) {}
       return;
   }
 }
@@ -180,9 +182,9 @@ class _InviteSourceSheet extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final currentGroup = group;
     final savedAndFinished = currentGroup != null && currentGroup.isFinished;
-    final canOpenQr =
+    final canInvite =
         currentGroup == null ||
-        (!currentGroup.isFinished && currentGroup.currentUserIsActiveOrganizer);
+        (!currentGroup.isFinished && currentGroup.currentUserIsActiveMember);
 
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
@@ -194,7 +196,7 @@ class _InviteSourceSheet extends StatelessWidget {
           const SizedBox(height: 8),
           ListTile(
             contentPadding: EdgeInsets.zero,
-            enabled: canOpenQr && !savedAndFinished,
+            enabled: canInvite && !savedAndFinished,
             leading: const Icon(Icons.qr_code_2_outlined),
             title: const Text('QR-код группы'),
             subtitle: Text(
@@ -202,13 +204,13 @@ class _InviteSourceSheet extends StatelessWidget {
                   ? 'В завершённую группу нельзя приглашать участников'
                   : 'Показать код для присоединения',
             ),
-            onTap: canOpenQr && !savedAndFinished
+            onTap: canInvite && !savedAndFinished
                 ? () => Navigator.of(context).pop(_InviteChannel.qrCode)
                 : null,
           ),
           ListTile(
             contentPadding: EdgeInsets.zero,
-            enabled: canOpenQr && !savedAndFinished,
+            enabled: canInvite && !savedAndFinished,
             leading: const Icon(Icons.ios_share_outlined),
             title: const Text('Поделиться ссылкой'),
             subtitle: Text(
@@ -216,7 +218,7 @@ class _InviteSourceSheet extends StatelessWidget {
                   ? 'В завершённую группу нельзя приглашать участников'
                   : 'Отправить приглашение через другое приложение',
             ),
-            onTap: canOpenQr && !savedAndFinished
+            onTap: canInvite && !savedAndFinished
                 ? () => Navigator.of(context).pop(_InviteChannel.shareLink)
                 : null,
           ),
