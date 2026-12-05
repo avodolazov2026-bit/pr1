@@ -5,10 +5,12 @@ import 'package:latlong2/latlong.dart';
 import 'dart:async';
 
 import 'package:geo_groups/current_location_provider.dart';
+import 'package:geo_groups/foreground_location_sharing.dart';
 import 'package:geo_groups/geo_coordinate.dart';
 import 'package:geo_groups/geo_group.dart';
 import 'package:geo_groups/location_repository.dart';
 import 'package:geo_groups/map_time_format.dart';
+import 'package:geo_groups/member_distance.dart';
 
 class GroupMapScreen extends StatefulWidget {
   const GroupMapScreen({
@@ -16,6 +18,7 @@ class GroupMapScreen extends StatefulWidget {
     required this.group,
     this.locationProvider,
     this.locations,
+    this.focusMemberId,
   });
 
   final GeoGroup group;
@@ -24,12 +27,16 @@ class GroupMapScreen extends StatefulWidget {
   /// Если не задан, берётся репозиторий из [LocationRepositoryScope] или локальный.
   final LocationRepository? locations;
 
+  /// Участник, на которого нужно центрировать карту при открытии.
+  final String? focusMemberId;
+
   @override
   State<GroupMapScreen> createState() => _GroupMapScreenState();
 }
 
 class _GroupMapScreenState extends State<GroupMapScreen> {
   late GeoGroup _group;
+  late final String? _focusMemberId;
   StreamSubscription<GroupMemberLocation>? _locations;
   GeoGroup? _watchedGroup;
   LocationRepository? _watchedRepository;
@@ -39,6 +46,7 @@ class _GroupMapScreenState extends State<GroupMapScreen> {
   void initState() {
     super.initState();
     _group = widget.group;
+    _focusMemberId = widget.focusMemberId;
   }
 
   @override
@@ -194,6 +202,7 @@ class _GroupMapScreenState extends State<GroupMapScreen> {
                   child: _MemberMap(
                     group: group,
                     locationProvider: widget.locationProvider,
+                    focusMemberId: _focusMemberId,
                   ),
                 ),
               ],
@@ -230,10 +239,15 @@ GeoGroup _copyGroup(GeoGroup source) {
 }
 
 class _MemberMap extends StatefulWidget {
-  const _MemberMap({required this.group, required this.locationProvider});
+  const _MemberMap({
+    required this.group,
+    required this.locationProvider,
+    this.focusMemberId,
+  });
 
   final GeoGroup group;
   final CurrentLocationProvider? locationProvider;
+  final String? focusMemberId;
 
   @override
   State<_MemberMap> createState() => _MemberMapState();
@@ -257,70 +271,227 @@ class _MemberMapState extends State<_MemberMap> {
   GeoCoordinate? _devicePosition;
   DateTime? _deviceReadAt;
   int _locationRequest = 0;
+  StreamSubscription<LocationFix>? _deviceFixes;
+  String? _trackedUserId;
+  var _streamHasUpdated = false;
+  var _initialCameraConsumed = false;
+  var _accessReady = false;
+  var _mapReady = false;
+  var _focusCentered = false;
+  var _focusScheduled = false;
+  late final String? _focusMemberId;
+  late final void Function() _sharingStartedListener;
 
   @override
   void initState() {
     super.initState();
-    _loadDevicePosition();
+    _focusMemberId = widget.focusMemberId;
+    _sharingStartedListener = _onSharingStarted;
+    addSharingStartedListener(_sharingStartedListener);
+    sessionEpoch.addListener(_onSessionEpoch);
+    _startDeviceTracking();
   }
 
   @override
   void didUpdateWidget(_MemberMap oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.group.id != widget.group.id) {
-      _devicePosition = null;
-      _deviceReadAt = null;
-      _loadDevicePosition();
+    final userId = sessionUserId;
+    if (oldWidget.group.id != widget.group.id || userId != _trackedUserId) {
+      _resetDeviceTracking();
+      _startDeviceTracking();
     }
   }
 
   @override
   void dispose() {
     _locationRequest++;
+    sessionEpoch.removeListener(_onSessionEpoch);
+    removeSharingStartedListener(_sharingStartedListener);
+    _stopDeviceFixes();
     _mapController.dispose();
     super.dispose();
   }
 
-  Future<void> _loadDevicePosition() async {
+  /// Смена UID через [sessionEpoch] без перестроения родителя.
+  void _onSessionEpoch() {
+    if (!mounted) {
+      return;
+    }
+    final userId = sessionUserId;
+    if (userId == _trackedUserId) {
+      return;
+    }
+    setState(_resetDeviceTracking);
+    _startDeviceTracking();
+  }
+
+  void _resetDeviceTracking() {
+    _stopDeviceFixes();
+    _devicePosition = null;
+    _deviceReadAt = null;
+    _trackedUserId = null;
+    _streamHasUpdated = false;
+    _initialCameraConsumed = false;
+    _accessReady = false;
+  }
+
+  void _stopDeviceFixes() {
+    final previous = _deviceFixes;
+    _deviceFixes = null;
+    previous?.cancel();
+  }
+
+  bool _deviceTrackingCurrent(int request, String groupId, String? userId) {
+    return mounted &&
+        request == _locationRequest &&
+        widget.group.id == groupId &&
+        sessionUserId == userId;
+  }
+
+  void _onSharingStarted() {
+    if (!mounted || !_accessReady) {
+      return;
+    }
+    final request = _locationRequest;
+    final groupId = widget.group.id;
+    final userId = _trackedUserId;
+    if (!_deviceTrackingCurrent(request, groupId, userId)) {
+      return;
+    }
+    notifySharingTargetsChanged();
+    _bindSharingFixStream(request, groupId, userId);
+  }
+
+  Future<void> _startDeviceTracking() async {
     final request = ++_locationRequest;
     final groupId = widget.group.id;
+    final userId = sessionUserId;
+    _trackedUserId = userId;
     final provider = widget.locationProvider ?? DeviceLocationProvider();
+    _streamHasUpdated = false;
+    _initialCameraConsumed = false;
+    _accessReady = false;
+    _stopDeviceFixes();
+
+    LocationAccess access;
+    try {
+      access = await provider.ensurePermissionForJoin();
+    } catch (_) {
+      return;
+    }
+    if (!_deviceTrackingCurrent(request, groupId, userId)) {
+      return;
+    }
+    if (access != LocationAccess.granted &&
+        access != LocationAccess.whileInUse) {
+      return;
+    }
+    _accessReady = true;
+
+    // Будит sharing, в т.ч. если _evaluate уже шёл (_retryAfterOpen).
+    notifySharingTargetsChanged();
+    // Только fan-out sharing — без provider.watchPositionFixes().
+    _bindSharingFixStream(request, groupId, userId);
+
     GeoCoordinate? position;
     try {
-      final access = await provider.ensurePermissionForJoin();
-      if (!mounted ||
-          request != _locationRequest ||
-          widget.group.id != groupId) {
-        return;
-      }
-      if (access == LocationAccess.granted ||
-          access == LocationAccess.whileInUse) {
-        position = await provider.currentPosition();
-      }
+      position = await provider.currentPosition();
     } catch (_) {
       position = null;
     }
-    if (!mounted || request != _locationRequest || widget.group.id != groupId) {
+    if (!_deviceTrackingCurrent(request, groupId, userId) || position == null) {
       return;
     }
-    if (position == null) {
+    if (_streamHasUpdated) {
       return;
     }
-    final update = cameraUpdateForDevicePosition(
-      otherParticipantVisible: _otherParticipantVisible(),
+    _applyDevicePosition(
+      position,
+      readAt: DateTime.now(),
+      request: request,
+      groupId: groupId,
+      userId: userId,
+      allowCamera: !_initialCameraConsumed,
     );
+  }
+
+  /// Подписка только на fan-out. Нет sharing — ждём [addSharingStartedListener].
+  /// Новый [start] всегда сменяет подписку; запоздалый onDone старого потока
+  /// не трогает уже созданную новую.
+  void _bindSharingFixStream(int request, String groupId, String? userId) {
+    final sharing = activeSharingPositionFixes();
+    if (sharing == null) {
+      return;
+    }
+    final previous = _deviceFixes;
+    _deviceFixes = null;
+    previous?.cancel();
+
+    late final StreamSubscription<LocationFix> subscription;
+    subscription = sharing.listen(
+      (fix) => _onDeviceFix(fix, request, groupId, userId),
+      onError: (Object _, StackTrace _) {},
+      onDone: () {
+        if (identical(_deviceFixes, subscription)) {
+          _deviceFixes = null;
+        }
+      },
+      cancelOnError: false,
+    );
+    _deviceFixes = subscription;
+  }
+
+  void _onDeviceFix(
+    LocationFix fix,
+    int request,
+    String groupId,
+    String? userId,
+  ) {
+    if (!_deviceTrackingCurrent(request, groupId, userId)) {
+      return;
+    }
+    if (!_usableMapFix(fix)) {
+      return;
+    }
+    _streamHasUpdated = true;
+    _applyDevicePosition(
+      GeoCoordinate(latitude: fix.latitude, longitude: fix.longitude),
+      readAt: fix.capturedAt,
+      request: request,
+      groupId: groupId,
+      userId: userId,
+      allowCamera: !_initialCameraConsumed,
+    );
+  }
+
+  void _applyDevicePosition(
+    GeoCoordinate position, {
+    required DateTime readAt,
+    required int request,
+    required String groupId,
+    required String? userId,
+    required bool allowCamera,
+  }) {
+    if (!_deviceTrackingCurrent(request, groupId, userId)) {
+      return;
+    }
+    var update = DeviceCameraUpdate.keep;
+    if (allowCamera) {
+      _initialCameraConsumed = true;
+      update = cameraUpdateForDevicePosition(
+        otherParticipantVisible: _otherParticipantVisible(),
+      );
+    }
     setState(() {
       _devicePosition = position;
-      _deviceReadAt = DateTime.now();
+      _deviceReadAt = readAt;
     });
     if (update != DeviceCameraUpdate.moveToDevice) {
       return;
     }
     final point = LatLng(position.latitude, position.longitude);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted ||
-          request != _locationRequest ||
-          widget.group.id != groupId) {
+      if (!_deviceTrackingCurrent(request, groupId, userId)) {
         return;
       }
       _mapController.move(point, 13);
@@ -454,6 +625,7 @@ class _MemberMapState extends State<_MemberMap> {
       for (final item in shown)
         _memberMarker(item, selected: item.member.id == selected?.member.id),
     ];
+    _scheduleFocusCentering(visible);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -525,6 +697,12 @@ class _MemberMapState extends State<_MemberMap> {
                           color: theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
+                      Text(
+                        _selectionDistanceLabel(selected, visible),
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
                     ],
                   ),
           ),
@@ -533,12 +711,89 @@ class _MemberMapState extends State<_MemberMap> {
     );
   }
 
+  GeoCoordinate? _ownCoordinate(List<_VisibleMember> visible) {
+    final device = _devicePosition;
+    if (device != null) {
+      return device;
+    }
+    for (final item in visible) {
+      if (item.member.isCurrentUser) {
+        return item.location.coordinate;
+      }
+    }
+    return null;
+  }
+
+  String _selectionDistanceLabel(
+    _VisibleMember selected,
+    List<_VisibleMember> visible,
+  ) {
+    if (selected.member.isCurrentUser) {
+      return '—';
+    }
+    final own = _ownCoordinate(visible);
+    if (own == null) {
+      return '—';
+    }
+    final meters = geodesicDistanceMeters(
+      own.latitude,
+      own.longitude,
+      selected.location.coordinate.latitude,
+      selected.location.coordinate.longitude,
+    );
+    if (meters == null) {
+      return '—';
+    }
+    return formatDistanceMeters(meters) ?? '—';
+  }
+
+  void _onMapReady() {
+    _mapReady = true;
+    _scheduleFocusCentering(_visibleMembers());
+  }
+
+  void _scheduleFocusCentering(List<_VisibleMember> visible) {
+    if (_focusCentered ||
+        _focusScheduled ||
+        !_mapReady ||
+        _focusMemberId == null) {
+      return;
+    }
+    _VisibleMember? target;
+    for (final item in visible) {
+      if (item.member.id == _focusMemberId) {
+        target = item;
+        break;
+      }
+    }
+    if (target == null) {
+      return;
+    }
+    final point = target.point;
+    final memberId = target.member.id;
+    _focusScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _focusCentered) {
+        return;
+      }
+      try {
+        _mapController.move(point, _mapController.camera.zoom);
+      } catch (_) {
+        _focusScheduled = false;
+        return;
+      }
+      _focusCentered = true;
+      setState(() => _selectedMemberId = memberId);
+    });
+  }
+
   MapOptions _optionsFor(List<LatLng> points) {
     points = _uniquePoints(points);
     if (points.isEmpty) {
       return MapOptions(
         initialCenter: const LatLng(0, 0),
         initialZoom: 2,
+        onMapReady: _onMapReady,
         onTap: (_, _) => _clearSelection(),
       );
     }
@@ -546,6 +801,7 @@ class _MemberMapState extends State<_MemberMap> {
       return MapOptions(
         initialCenter: points.single,
         initialZoom: 13,
+        onMapReady: _onMapReady,
         onTap: (_, _) => _clearSelection(),
       );
     }
@@ -554,6 +810,7 @@ class _MemberMapState extends State<_MemberMap> {
         bounds: LatLngBounds.fromPoints(points),
         padding: const EdgeInsets.all(48),
       ),
+      onMapReady: _onMapReady,
       onTap: (_, _) => _clearSelection(),
     );
   }
@@ -562,41 +819,105 @@ class _MemberMapState extends State<_MemberMap> {
     final organizer = item.member.role == MemberRole.organizer;
     final currentUser = item.member.isCurrentUser;
     final iconSize = selected ? 56.0 : 44.0;
-    final extent = iconSize + (organizer ? 12 : 4);
+    final pinExtent = iconSize + (organizer ? 12 : 4);
+    final name = item.member.displayName;
+    final scheme = Theme.of(context).colorScheme;
+    const labelMaxWidth = 120.0;
+    const labelGap = 2.0;
+    const labelBlockHeight = 20.0;
+    final width = pinExtent > labelMaxWidth ? pinExtent : labelMaxWidth;
+    final height = pinExtent + labelGap + labelBlockHeight;
     return Marker(
+      key: ValueKey(item.member.id),
       point: item.point,
-      width: extent,
-      height: extent,
-      alignment: Alignment.topCenter,
+      width: width,
+      height: height,
+      alignment: Marker.computePixelAlignment(
+        width: width,
+        height: height,
+        left: width / 2,
+        top: pinExtent,
+      ),
       child: GestureDetector(
         onTap: () => _toggleMember(item.member.id),
         behavior: HitTestBehavior.opaque,
         child: Tooltip(
-          message: item.member.name,
+          message: name,
           child: Semantics(
             label: _markerLabel(item.member),
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Align(
-                  alignment: Alignment.bottomCenter,
-                  child: Icon(
-                    Icons.location_on,
-                    color: _pinColor(
-                      item.member,
-                      Theme.of(context).colorScheme,
-                    ),
-                    size: iconSize,
-                    shadows: _pinShadows(
-                      scheme: Theme.of(context).colorScheme,
-                      outlined: currentUser || selected,
-                      selected: selected,
+            child: SizedBox(
+              width: width,
+              height: height,
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Positioned(
+                    top: 0,
+                    left: (width - pinExtent) / 2,
+                    width: pinExtent,
+                    height: pinExtent,
+                    child: Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Align(
+                          alignment: Alignment.bottomCenter,
+                          child: Icon(
+                            Icons.location_on,
+                            color: _pinColor(item.member, scheme),
+                            size: iconSize,
+                            shadows: _pinShadows(
+                              scheme: scheme,
+                              outlined: currentUser || selected,
+                              selected: selected,
+                            ),
+                          ),
+                        ),
+                        if (organizer)
+                          Positioned(
+                            top: 0,
+                            right: 0,
+                            child: _OrganizerBadge(),
+                          ),
+                      ],
                     ),
                   ),
-                ),
-                if (organizer)
-                  Positioned(top: 0, right: 0, child: _OrganizerBadge()),
-              ],
+                  Positioned(
+                    top: pinExtent + labelGap,
+                    left: 0,
+                    right: 0,
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          maxWidth: labelMaxWidth,
+                        ),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: scheme.surface.withValues(alpha: 0.85),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 4,
+                              vertical: 2,
+                            ),
+                            child: Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: scheme.onSurface,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -756,4 +1077,15 @@ String _mapParticipantsText(int count) {
           _ => 'участников',
         };
   return 'На карте: $count $word';
+}
+
+bool _usableMapFix(LocationFix fix) {
+  return fix.latitude.isFinite &&
+      fix.longitude.isFinite &&
+      fix.accuracyMeters.isFinite &&
+      fix.accuracyMeters >= 0 &&
+      fix.latitude >= -90 &&
+      fix.latitude <= 90 &&
+      fix.longitude >= -180 &&
+      fix.longitude <= 180;
 }
