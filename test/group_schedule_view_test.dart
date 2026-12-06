@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:geo_groups/geo_coordinate.dart';
@@ -84,6 +85,40 @@ void main() {
     expect(find.text(groupScheduleOpenEnded), findsOneWidget);
     expect(find.text(group.statusBadge), findsOneWidget);
     expect(group.scheduleStatus, GroupScheduleStatus.active);
+  });
+
+  testWidgets('a long group name does not overflow the status badge', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final now = DateTime(2026, 12, 6, 12);
+    final group = _group(
+      name:
+          'Очень длинное название группы для проверки переполнения ряда '
+          'с бейджем статуса на узком экране',
+      startsAt: now.subtract(const Duration(hours: 1)),
+      endsAt: now.add(const Duration(hours: 2)),
+    );
+
+    await tester.pumpWidget(_cardApp(group));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+
+    final nameParagraph = tester.renderObject<RenderParagraph>(
+      find.text(group.name),
+    );
+    expect(nameParagraph.maxLines, 1);
+    expect(nameParagraph.didExceedMaxLines, isTrue);
+
+    expect(find.byType(GroupStatusBadge), findsOneWidget);
+    expect(find.text(group.statusBadge), findsOneWidget);
+    final badgeRect = tester.getRect(find.byType(GroupStatusBadge));
+    expect(badgeRect.right, lessThanOrEqualTo(320));
   });
 
   testWidgets('the members section shows the current user role', (
