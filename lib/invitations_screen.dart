@@ -21,6 +21,7 @@ class InvitationsScreen extends StatefulWidget {
     this.onInvitationsChanged,
     this.reloadGroups,
     this.openQrScan,
+    @visibleForTesting this.showInviteByCodeBlock,
   });
 
   final GroupInvitationRepository? invitations;
@@ -33,9 +34,17 @@ class InvitationsScreen extends StatefulWidget {
   /// true — список этого пользователя записан.
   final Future<bool> Function()? reloadGroups;
 
+  /// Переопределяет [kShowInviteByCodeBlock] в тестах.
+  @visibleForTesting
+  final bool? showInviteByCodeBlock;
+
   @override
   State<InvitationsScreen> createState() => _InvitationsScreenState();
 }
+
+/// Отладочный ввод кода приглашения. Логика вступления сохраняется,
+/// но интерфейс скрыт от пользователя.
+const kShowInviteByCodeBlock = false;
 
 class _InvitationsScreenState extends State<InvitationsScreen> {
   final _payloadController = TextEditingController();
@@ -685,57 +694,74 @@ class _InvitationsScreenState extends State<InvitationsScreen> {
         child: ListView(
           padding: const EdgeInsets.all(24),
           children: [
-            Text('Получить приглашение по коду', style: textTheme.titleMedium),
-            const SizedBox(height: 8),
-            Text(
-              'Вставьте ссылку приглашения или отсканируйте QR-код. '
-              'В группу вы вступите только после подтверждения.',
-              style: textTheme.bodyMedium?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _payloadController,
-              enabled: !_claimBusy,
-              minLines: 2,
-              maxLines: 4,
-              decoration: const InputDecoration(
-                labelText: 'Данные приглашения',
-                alignLabelWithHint: true,
-                border: OutlineInputBorder(),
-              ),
-            ),
-            if (_qrError != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                _qrError!,
-                style: textTheme.bodyMedium?.copyWith(color: colorScheme.error),
-              ),
-            ],
-            const SizedBox(height: 4),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: Wrap(
-                spacing: 8,
+            Offstage(
+              offstage: !(widget.showInviteByCodeBlock ??
+                  kShowInviteByCodeBlock),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  TextButton.icon(
-                    onPressed: _claimBusy ? null : _pastePayload,
-                    icon: const Icon(Icons.content_paste_outlined),
-                    label: const Text('Вставить из буфера'),
+                  Text(
+                    'Получить приглашение по коду',
+                    style: textTheme.titleMedium,
                   ),
-                  TextButton.icon(
-                    onPressed: _claimBusy ? null : _scanQr,
-                    icon: const Icon(Icons.qr_code_scanner),
-                    label: const Text('Сканировать QR'),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Вставьте ссылку приглашения или отсканируйте QR-код. '
+                    'В группу вы вступите только после подтверждения.',
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _payloadController,
+                    enabled: !_claimBusy,
+                    minLines: 2,
+                    maxLines: 4,
+                    decoration: const InputDecoration(
+                      labelText: 'Данные приглашения',
+                      alignLabelWithHint: true,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  if (_qrError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      _qrError!,
+                      style: textTheme.bodyMedium?.copyWith(
+                        color: colorScheme.error,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 4),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Wrap(
+                      spacing: 8,
+                      children: [
+                        TextButton.icon(
+                          onPressed: _claimBusy ? null : _pastePayload,
+                          icon: const Icon(Icons.content_paste_outlined),
+                          label: const Text('Вставить из буфера'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton(
+                    onPressed: _claimBusy ? null : _claimPayload,
+                    child: const Text('Обработать приглашение'),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 8),
-            FilledButton(
-              onPressed: _claimBusy ? null : _claimPayload,
-              child: const Text('Обработать приглашение'),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: _claimBusy ? null : _scanQr,
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('Сканировать QR'),
+              ),
             ),
             const SizedBox(height: 24),
             Text('Ожидающие приглашения', style: textTheme.titleMedium),

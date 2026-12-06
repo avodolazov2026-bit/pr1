@@ -223,7 +223,11 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      await tester.pumpWidget(const MaterialApp(home: InvitationsScreen()));
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: InvitationsScreen(showInviteByCodeBlock: true),
+        ),
+      );
 
       SharedPreferences.setMockInitialValues({});
       expect(find.text('Получить приглашение по коду'), findsOneWidget);
@@ -312,7 +316,11 @@ void main() {
     });
 
     SharedPreferences.setMockInitialValues({});
-    await tester.pumpWidget(const MaterialApp(home: InvitationsScreen()));
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: InvitationsScreen(showInviteByCodeBlock: true),
+      ),
+    );
     expect(find.text('Вставить из буфера'), findsOneWidget);
     await tester.tap(find.text('Вставить из буфера'));
     await tester.pump();
@@ -358,7 +366,11 @@ void main() {
       );
     });
 
-    await tester.pumpWidget(const MaterialApp(home: InvitationsScreen()));
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: InvitationsScreen(showInviteByCodeBlock: true),
+      ),
+    );
     await tester.tap(find.text('Вставить из буфера'));
     await tester.pump();
     expect(find.text('В буфере обмена нет кода приглашения'), findsOneWidget);
@@ -383,5 +395,16 @@ void main() {
       tester.widget<TextField>(find.byType(TextField)).controller?.text,
       isEmpty,
     );
+  });
+
+  testWidgets('invite-by-code block is hidden by default', (tester) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const MaterialApp(home: InvitationsScreen()));
+    expect(find.text('Получить приглашение по коду'), findsNothing);
+    expect(find.text('Вставить из буфера'), findsNothing);
+    expect(find.text('Сканировать QR'), findsOneWidget);
   });
 }

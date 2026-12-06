@@ -54,6 +54,7 @@ void main() {
     await _pumpWide(
       tester,
       InvitationsScreen(
+        showInviteByCodeBlock: true,
         openQrScan: (_) async => 'https://example.com/not-qunora',
       ),
     );
@@ -76,7 +77,11 @@ void main() {
     _useSession('scanner-user');
     await _pumpWide(
       tester,
-      InvitationsScreen(invitations: repo, openQrScan: (_) async => _link),
+      InvitationsScreen(
+        invitations: repo,
+        showInviteByCodeBlock: true,
+        openQrScan: (_) async => _link,
+      ),
     );
 
     await tester.enterText(find.byType(TextField), _link);
@@ -104,7 +109,10 @@ void main() {
     tester,
   ) async {
     _useSession('scanner-user');
-    await _pumpWide(tester, InvitationsScreen(invitations: repo));
+    await _pumpWide(tester, InvitationsScreen(
+      invitations: repo,
+      showInviteByCodeBlock: true,
+    ));
 
     await tester.enterText(
       find.byType(TextField),
@@ -136,7 +144,10 @@ void main() {
   testWidgets('a second tap does not start another save', (tester) async {
     _useSession('scanner-user');
     repo.holdResolve = Completer<void>();
-    await _pumpWide(tester, InvitationsScreen(invitations: repo));
+    await _pumpWide(tester, InvitationsScreen(
+      invitations: repo,
+      showInviteByCodeBlock: true,
+    ));
     await tester.enterText(find.byType(TextField), _link);
 
     await tester.tap(find.text('Обработать приглашение'));
@@ -167,7 +178,10 @@ void main() {
       sessionEpoch.value = previousEpoch;
     });
     repo.holdResolve = Completer<void>();
-    await _pumpWide(tester, InvitationsScreen(invitations: repo));
+    await _pumpWide(tester, InvitationsScreen(
+      invitations: repo,
+      showInviteByCodeBlock: true,
+    ));
     await tester.enterText(find.byType(TextField), _link);
     await tester.tap(find.text('Обработать приглашение'));
     await tester.pump();
@@ -189,7 +203,10 @@ void main() {
     tester,
   ) async {
     _useSession('scanner-user');
-    await _pumpWide(tester, InvitationsScreen(invitations: repo));
+    await _pumpWide(tester, InvitationsScreen(
+      invitations: repo,
+      showInviteByCodeBlock: true,
+    ));
     repo.listError = const PostgrestException(message: 'Сеть недоступна');
     await tester.enterText(find.byType(TextField), _link);
     await tester.tap(find.text('Обработать приглашение'));
@@ -225,7 +242,10 @@ void main() {
   ) async {
     _useSession('scanner-user');
     repo.holdSave = Completer<void>();
-    await _pumpWide(tester, InvitationsScreen(invitations: repo));
+    await _pumpWide(tester, InvitationsScreen(
+      invitations: repo,
+      showInviteByCodeBlock: true,
+    ));
     await tester.enterText(find.byType(TextField), _link);
     await tester.tap(find.text('Обработать приглашение'));
     await tester.pump();
@@ -263,7 +283,10 @@ void main() {
       sessionEpoch.value = previousEpoch;
     });
     repo.holdSave = Completer<void>();
-    await _pumpWide(tester, InvitationsScreen(invitations: repo));
+    await _pumpWide(tester, InvitationsScreen(
+      invitations: repo,
+      showInviteByCodeBlock: true,
+    ));
     await tester.enterText(find.byType(TextField), _link);
     await tester.tap(find.text('Обработать приглашение'));
     await tester.pump();
