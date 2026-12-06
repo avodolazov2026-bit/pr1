@@ -15,7 +15,8 @@ void main() {
     readSessionUserId = () => 'fixture-user';
     await tester.pumpWidget(const MyApp());
 
-    expect(find.text('Делитесь геолокацией с близкими'), findsOneWidget);
+    expect(find.text('Всегда находите друг друга'), findsOneWidget);
+    expect(find.text('Карта для тех, кому доверяете'), findsOneWidget);
     expect(find.text('Присоединиться по приглашению'), findsOneWidget);
     expect(find.text('Сайт Qunora'), findsOneWidget);
   });
@@ -24,7 +25,7 @@ void main() {
     await tester.pumpWidget(const MyApp());
 
     final theme = Theme.of(
-      tester.element(find.text('Делитесь геолокацией с близкими')),
+      tester.element(find.text('Всегда находите друг друга')),
     );
 
     expect(theme.scaffoldBackgroundColor, AppColors.surface);
@@ -86,14 +87,8 @@ void main() {
   testWidgets('home screen uses the Qunora logos', (tester) async {
     readSessionUserId = () => 'fixture-user';
     await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
 
-    expect(
-      find.descendant(
-        of: find.byType(AppBar),
-        matching: _assetImage(QunoraBranding.mark),
-      ),
-      findsNothing,
-    );
     expect(
       find.descendant(
         of: find.byType(AppBar),
@@ -102,6 +97,8 @@ void main() {
       findsNothing,
     );
     expect(_assetImage(QunoraBranding.lockup), findsOneWidget);
+    expect(_assetImage(QunoraBranding.mark), findsNothing);
+    expect(_assetImage(homeMapAsset), findsOneWidget);
     expect(find.byIcon(Icons.groups), findsNothing);
     expect(find.byIcon(Icons.account_circle_outlined), findsOneWidget);
 
@@ -110,11 +107,12 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(const MyApp());
-    await tester.pump();
+    await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
     expect(find.byIcon(Icons.groups), findsNothing);
     expect(find.text('Сайт Qunora'), findsOneWidget);
+    expect(_assetImage(homeMapAsset), findsOneWidget);
   });
 
   testWidgets('site link opens qunora.pro via injected opener', (tester) async {

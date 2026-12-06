@@ -22,7 +22,6 @@ import 'package:geo_groups/profile_screen.dart';
 import 'package:geo_groups/service_availability.dart';
 import 'package:geo_groups/service_unavailable_screen.dart';
 import 'package:geo_groups/supabase_bootstrap.dart';
-import 'package:geo_groups/theme/app_sizes.dart';
 import 'package:geo_groups/theme/app_theme.dart';
 import 'package:geo_groups/widgets/qunora_logo.dart';
 
@@ -32,6 +31,7 @@ final appNavigatorKey = GlobalKey<NavigatorState>();
 typedef OpenExternalUrl = Future<bool> Function(Uri uri);
 
 const qunoraSiteUrl = 'https://qunora.pro';
+const homeMapAsset = 'assets/images/home_map.png';
 
 Future<bool> defaultOpenExternalUrl(Uri uri) {
   return launchUrl(uri, mode: LaunchMode.externalApplication);
@@ -425,94 +425,121 @@ class _HomeScreenState extends State<HomeScreen> {
           padding: const EdgeInsets.all(24),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final logoSide = constraints.maxWidth < AppSizes.qunoraLogoHero
-                  ? constraints.maxWidth
-                  : AppSizes.qunoraLogoHero;
+              final bottomInset =
+                  MediaQuery.viewPaddingOf(context).bottom + 16;
               return SingleChildScrollView(
                 child: ConstrainedBox(
                   constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Center(
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(
-                            maxWidth: constraints.maxWidth,
-                          ),
+                  child: Padding(
+                    padding: EdgeInsets.only(bottom: bottomInset),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Center(
                           child: QunoraLogo(
                             variant: QunoraLogoVariant.lockup,
-                            size: logoSide,
+                            size: 122,
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 32),
-                      Text(
-                        'Делитесь геолокацией с близкими',
-                        style: textTheme.titleLarge,
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 40),
-                      FilledButton(
-                        onPressed: () =>
-                            _openScreen(const CreatedGroupsScreen()),
-                        child: const Text('Создать группу'),
-                      ),
-                      const SizedBox(height: 12),
-                      TextButton(
-                        onPressed: () => _openScreen(
-                          InvitationsScreen(
-                            invitations: widget.invitations,
-                            onInvitationsChanged: _refreshUnseen,
-                            reloadGroups: widget.reloadGroups,
+                        const SizedBox(height: 24),
+                        Text(
+                          'Всегда находите друг друга',
+                          style: textTheme.titleLarge,
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          'Карта для тех, кому доверяете',
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
                           ),
+                          textAlign: TextAlign.center,
                         ),
-                        child: _JoinInvitationLabel(
-                          count:
-                              _serverUnseen ??
-                              (sessionUserId == null
-                                  ? 0
-                                  : GroupsStore.instance
-                                        .pendingInvitationCountFor(
-                                          sessionUserId!,
-                                        )),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      TextButton(
-                        onPressed: () => _openScreen(const MyGroupsScreen()),
-                        child: const Text('Мои группы'),
-                      ),
-                      const SizedBox(height: 48),
-                      TextButton(
-                        onPressed: () async {
-                          final messenger = ScaffoldMessenger.of(context);
-                          var opened = false;
-                          try {
-                            opened = await widget.openExternalUrl(
-                              Uri.parse(qunoraSiteUrl),
-                            );
-                          } catch (_) {
-                            opened = false;
-                          }
-                          if (!mounted) {
-                            return;
-                          }
-                          if (!opened) {
-                            messenger.showSnackBar(
-                              const SnackBar(
-                                content: Text('Не удалось открыть сайт'),
+                        const SizedBox(height: 24),
+                        Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              maxWidth: 280,
+                              maxHeight: 280,
+                            ),
+                            child: ExcludeSemantics(
+                              child: Image.asset(
+                                homeMapAsset,
+                                fit: BoxFit.contain,
                               ),
-                            );
-                          }
-                        },
-                        style: TextButton.styleFrom(
-                          foregroundColor: colorScheme.onSurfaceVariant,
-                          textStyle: textTheme.bodyMedium,
+                            ),
+                          ),
                         ),
-                        child: const Text('Сайт Qunora'),
-                      ),
-                    ],
+                        const SizedBox(height: 32),
+                        FilledButton(
+                          onPressed: () =>
+                              _openScreen(const CreatedGroupsScreen()),
+                          child: const Text('Создать группу'),
+                        ),
+                        const SizedBox(height: 12),
+                        TextButton(
+                          onPressed: () => _openScreen(
+                            InvitationsScreen(
+                              invitations: widget.invitations,
+                              onInvitationsChanged: _refreshUnseen,
+                              reloadGroups: widget.reloadGroups,
+                            ),
+                          ),
+                          child: _JoinInvitationLabel(
+                            count:
+                                _serverUnseen ??
+                                (sessionUserId == null
+                                    ? 0
+                                    : GroupsStore.instance
+                                          .pendingInvitationCountFor(
+                                            sessionUserId!,
+                                          )),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        TextButton(
+                          onPressed: () =>
+                              _openScreen(const MyGroupsScreen()),
+                          child: const Text('Мои группы'),
+                        ),
+                        const SizedBox(height: 32),
+                        Divider(
+                          height: 1,
+                          thickness: 1,
+                          color: colorScheme.outlineVariant,
+                        ),
+                        const SizedBox(height: 8),
+                        TextButton(
+                          onPressed: () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            var opened = false;
+                            try {
+                              opened = await widget.openExternalUrl(
+                                Uri.parse(qunoraSiteUrl),
+                              );
+                            } catch (_) {
+                              opened = false;
+                            }
+                            if (!mounted) {
+                              return;
+                            }
+                            if (!opened) {
+                              messenger.showSnackBar(
+                                const SnackBar(
+                                  content: Text('Не удалось открыть сайт'),
+                                ),
+                              );
+                            }
+                          },
+                          style: TextButton.styleFrom(
+                            foregroundColor: colorScheme.onSurfaceVariant,
+                            textStyle: textTheme.bodyMedium,
+                          ),
+                          child: const Text('Сайт Qunora'),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               );

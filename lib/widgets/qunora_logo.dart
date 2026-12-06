@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 class QunoraBranding {
   static const mark = 'assets/branding/qunora_mark.png';
-  static const lockup = 'assets/branding/qunora_lockup.png';
+  static const lockup = 'assets/images/qunora_logo.png';
 }
 
 enum QunoraLogoVariant { mark, lockup }
