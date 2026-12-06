@@ -127,9 +127,13 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Сайт Qunora'));
-    await tester.pump();
+    final siteLink = find.text('Сайт Qunora');
+    await tester.ensureVisible(siteLink);
+    await tester.pumpAndSettle();
+    await tester.tap(siteLink);
+    await tester.pumpAndSettle();
 
     expect(opened, Uri.parse(qunoraSiteUrl));
     expect(opened.toString(), 'https://qunora.pro');
@@ -145,9 +149,13 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Сайт Qunora'));
-    await tester.pump();
+    final siteLink = find.text('Сайт Qunora');
+    await tester.ensureVisible(siteLink);
+    await tester.pumpAndSettle();
+    await tester.tap(siteLink);
+    await tester.pumpAndSettle();
 
     expect(find.text('Не удалось открыть сайт'), findsOneWidget);
   });
