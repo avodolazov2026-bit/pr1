@@ -4,6 +4,7 @@ import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'package:geo_groups/app_link_handler.dart';
 import 'package:geo_groups/created_groups_screen.dart';
@@ -26,6 +27,15 @@ import 'package:geo_groups/theme/app_theme.dart';
 import 'package:geo_groups/widgets/qunora_logo.dart';
 
 final appNavigatorKey = GlobalKey<NavigatorState>();
+
+/// Открытие внешней HTTPS-ссылки в системном браузере. Подменяется в тестах.
+typedef OpenExternalUrl = Future<bool> Function(Uri uri);
+
+const qunoraSiteUrl = 'https://qunora.pro';
+
+Future<bool> defaultOpenExternalUrl(Uri uri) {
+  return launchUrl(uri, mode: LaunchMode.externalApplication);
+}
 
 void main() {
   if (!supabaseConfigFromEnvironment().isConfigured) {
@@ -176,6 +186,7 @@ class MyApp extends StatefulWidget {
     this.invitations,
     this.locations = const LocalLocationRepository(),
     this.reloadGroups,
+    this.openExternalUrl = defaultOpenExternalUrl,
   });
 
   final InviteLinkSource? inviteLinks;
@@ -185,6 +196,7 @@ class MyApp extends StatefulWidget {
   /// Повторная загрузка групп текущей сессии. В рабочем приложении это
   /// [AccountGroupLoader.loadCurrent].
   final Future<bool> Function()? reloadGroups;
+  final OpenExternalUrl openExternalUrl;
 
   @override
   State<MyApp> createState() => _MyAppState();
@@ -309,6 +321,7 @@ class _MyAppState extends State<MyApp> {
       home: HomeScreen(
         invitations: widget.invitations ?? defaultGroupInvitationRepository(),
         reloadGroups: widget.reloadGroups,
+        openExternalUrl: widget.openExternalUrl,
       ),
       builder: (context, child) {
         return LocationRepositoryScope(
@@ -321,10 +334,16 @@ class _MyAppState extends State<MyApp> {
 }
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key, this.invitations, this.reloadGroups});
+  const HomeScreen({
+    super.key,
+    this.invitations,
+    this.reloadGroups,
+    this.openExternalUrl = defaultOpenExternalUrl,
+  });
 
   final GroupInvitationRepository? invitations;
   final Future<bool> Function()? reloadGroups;
+  final OpenExternalUrl openExternalUrl;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -380,21 +399,10 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
       appBar: AppBar(
-        centerTitle: true,
-        title: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            QunoraLogo(
-              variant: QunoraLogoVariant.mark,
-              size: AppSizes.qunoraLogoAppBar,
-            ),
-            SizedBox(width: 8),
-            Text('Qunora'),
-          ],
-        ),
         actions: [
           IconButton(
             tooltip: 'Мой профиль',
@@ -438,26 +446,19 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 24),
-                      Text(
-                        'Делитесь геолокацией только с теми, кому доверяете',
-                        style: textTheme.headlineSmall,
-                        textAlign: TextAlign.center,
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        'Создавайте временные группы для встреч, поездок и событий '
-                        'и делитесь местоположением только с их участниками.',
-                        style: textTheme.bodyLarge,
-                        textAlign: TextAlign.center,
-                      ),
                       const SizedBox(height: 32),
+                      Text(
+                        'Делитесь геолокацией с близкими',
+                        style: textTheme.titleLarge,
+                        textAlign: TextAlign.center,
+                      ),
+                      const SizedBox(height: 40),
                       FilledButton(
                         onPressed: () =>
                             _openScreen(const CreatedGroupsScreen()),
                         child: const Text('Создать группу'),
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 12),
                       TextButton(
                         onPressed: () => _openScreen(
                           InvitationsScreen(
@@ -477,10 +478,39 @@ class _HomeScreenState extends State<HomeScreen> {
                                         )),
                         ),
                       ),
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 12),
                       TextButton(
                         onPressed: () => _openScreen(const MyGroupsScreen()),
                         child: const Text('Мои группы'),
+                      ),
+                      const SizedBox(height: 48),
+                      TextButton(
+                        onPressed: () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          var opened = false;
+                          try {
+                            opened = await widget.openExternalUrl(
+                              Uri.parse(qunoraSiteUrl),
+                            );
+                          } catch (_) {
+                            opened = false;
+                          }
+                          if (!mounted) {
+                            return;
+                          }
+                          if (!opened) {
+                            messenger.showSnackBar(
+                              const SnackBar(
+                                content: Text('Не удалось открыть сайт'),
+                              ),
+                            );
+                          }
+                        },
+                        style: TextButton.styleFrom(
+                          foregroundColor: colorScheme.onSurfaceVariant,
+                          textStyle: textTheme.bodyMedium,
+                        ),
+                        child: const Text('Сайт Qunora'),
                       ),
                     ],
                   ),

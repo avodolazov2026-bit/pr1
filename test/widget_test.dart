@@ -15,14 +15,17 @@ void main() {
     readSessionUserId = () => 'fixture-user';
     await tester.pumpWidget(const MyApp());
 
-    expect(find.text('Qunora'), findsOneWidget);
+    expect(find.text('Делитесь геолокацией с близкими'), findsOneWidget);
     expect(find.text('Присоединиться по приглашению'), findsOneWidget);
+    expect(find.text('Сайт Qunora'), findsOneWidget);
   });
 
   testWidgets('light theme background is warm beige', (tester) async {
     await tester.pumpWidget(const MyApp());
 
-    final theme = Theme.of(tester.element(find.text('Qunora')));
+    final theme = Theme.of(
+      tester.element(find.text('Делитесь геолокацией с близкими')),
+    );
 
     expect(theme.scaffoldBackgroundColor, AppColors.surface);
     expect(theme.scaffoldBackgroundColor, const Color(0xFFF3F4FA));
@@ -89,7 +92,7 @@ void main() {
         of: find.byType(AppBar),
         matching: _assetImage(QunoraBranding.mark),
       ),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       find.descendant(
@@ -100,6 +103,7 @@ void main() {
     );
     expect(_assetImage(QunoraBranding.lockup), findsOneWidget);
     expect(find.byIcon(Icons.groups), findsNothing);
+    expect(find.byIcon(Icons.account_circle_outlined), findsOneWidget);
 
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;
@@ -110,6 +114,44 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.byIcon(Icons.groups), findsNothing);
+    expect(find.text('Сайт Qunora'), findsOneWidget);
+  });
+
+  testWidgets('site link opens qunora.pro via injected opener', (tester) async {
+    Uri? opened;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          openExternalUrl: (uri) async {
+            opened = uri;
+            return true;
+          },
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Сайт Qunora'));
+    await tester.pump();
+
+    expect(opened, Uri.parse(qunoraSiteUrl));
+    expect(opened.toString(), 'https://qunora.pro');
+  });
+
+  testWidgets('site link shows SnackBar when opener returns false', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          openExternalUrl: (uri) async => false,
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Сайт Qunora'));
+    await tester.pump();
+
+    expect(find.text('Не удалось открыть сайт'), findsOneWidget);
   });
 }
 
@@ -118,7 +160,7 @@ Finder _assetImage(String assetName) {
     if (widget is! Image) {
       return false;
     }
-    var image = widget.image;
+    ImageProvider image = widget.image;
     if (image is ResizeImage) {
       image = image.imageProvider;
     }
